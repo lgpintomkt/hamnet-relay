@@ -7,7 +7,7 @@
 The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay.
 
 > [!IMPORTANT]
-> This first release is a single-user prototype bound to localhost. It has no operator authentication or session wipe. Anyone controlling the guest can access other Android apps and any accounts left signed in. See [security notes](SECURITY.md) before changing network access.
+> Each accepted PWA connection starts a disposable Android guest. The station requires a trusted clean image and a host guest manager. Use the [deployment guide](docs/station.md) to configure authenticated HTTPS and test isolation before granting access.
 
 <p align="center">
   <img src="docs/loading.png" width="640" alt="Relay preparing the QSO One screen">
@@ -15,20 +15,13 @@ The goal is to let an operator reach the station over HAMNET RF while the server
 
 ## Quick start
 
-Relay connects to an **existing Android Cuttlefish guest**. It does not create the virtual device. Before starting, check that you have
-
-- A Linux host with KVM, Docker Engine and Docker Compose v2.
-- A running container named `relay-android` with working ADB and [Cuttlefish WebRTC](https://source.android.com/docs/devices/cuttlefish/webrtc).
-- [QSO One](https://qso1.net/download) installed inside that guest with outbound connectivity.
-- A browser on the host that supports WebRTC and microphone access.
-
-Check the [station requirements](docs/station.md) if you use a different container name or need to verify the ports. Close the original Cuttlefish browser tab and run this from the repository root.
+Follow [station setup](docs/station.md) to prepare a clean, bootable Cuttlefish image with QSO One installed. Start the manager on the Docker host with your local image name and device ID.
 
 ```bash
-sudo bash start.sh
+sudo ANDROID_IMAGE=station-clean:v1 CVD_ID=cvd_1-1-1 bash start.sh
 ```
 
-Open [http://localhost:9443](http://localhost:9443). Relay checks Android, starts QSO One and waits for video and input. Sign in inside QSO One. To install Relay, choose **Install app** when your browser offers it. Keep the station running while you use the installed app.
+Open [http://localhost:9443](http://localhost:9443) for local testing. Leave the manager running. Sign in inside QSO One after each cold boot. Refreshing the page starts a new session once the previous connection has ended.
 
 | To | In Relay |
 | --- | --- |
@@ -36,9 +29,9 @@ Open [http://localhost:9443](http://localhost:9443). Relay checks Android, start
 | Listen | Choose **Enable audio** if the browser blocks automatic playback. |
 | Share audio | Select **Mic off** and grant permission. Use QSO One's own PTT to talk. |
 | Stop sharing | Select **Mic on** or hide the tab. |
-| Finish | Sign out in QSO One, then select **Disconnect**. Android keeps running. |
+| Finish | Sign out in QSO One, then select **Disconnect**. The manager removes the guest. |
 
-Stop the two Relay services with `sudo docker compose down`. The external Android container is left running.
+Follow the [shutdown instructions](docs/station.md) for your launch method. The manager leaves the old relay-android container alone.
 
 ## How it works
 
@@ -46,6 +39,8 @@ Stop the two Relay services with `sudo docker compose down`. The external Androi
 flowchart TD
     P[Browser PWA] <-->|HTTP and WebSocket| N[nginx on localhost]
     N <-->|Unix socket| B[Python aiohttp backend]
+    B -->|Unix socket| M[Host guest manager]
+    M -->|Create and remove| A
     B -->|Launch and navigation via ADB| A[Android guest]
     B <-->|Signaling| C[Cuttlefish]
     P <-->|WebRTC audio, video and input| C
@@ -61,7 +56,7 @@ The Python service checks the guest and coordinates one active session. The brow
 - [Browser client](web/) contains the PWA, manifest, icons and static asset cache.
 - [Session server](station.py) handles WebSocket signaling and input. [Android control](android.py) contains the ADB client and onboarding logic.
 
-Run the test suite inside the running backend with `sudo docker compose exec backend python -m unittest -v`. The tests cover access checks, session exclusivity, onboarding, navigation, touch mapping and the ADB wire protocol. They use simulated peers. Verify audio, video and input with a real guest separately.
+Run `python3 -m unittest -v` from the checkout with Python 3.11+ and aiohttp installed. The host manager tests run outside the backend image. The tests cover access checks, session exclusivity, onboarding, navigation, touch mapping and the ADB wire protocol. They use simulated peers. Verify audio, video and input with a real guest separately.
 
 ## License
 

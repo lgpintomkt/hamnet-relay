@@ -1,0 +1,19 @@
+[Unit]
+Description=HAMNET Relay and disposable Android guest manager
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/hamnet-relay
+EnvironmentFile=/etc/hamnet-relay.env
+ExecStart=/bin/bash start.sh
+ExecStopPost=/usr/bin/python3 guest_manager.py --cleanup
+ExecStopPost=/usr/bin/docker compose down
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

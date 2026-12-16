@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 from aiohttp import WSServerHandshakeError
@@ -74,6 +75,58 @@ class TestStation(AioHTTPTestCase):
             )
             self.assertIsNone(touch.last)
 
+    async def connect(self):
+        return await self.client.ws_connect(
+            "/session", headers={"Host": "localhost:9443"},
+            origin="http://localhost:9443",
+        )
+
+    async def test_fresh_each_time(self):
+        leases = []
+        async def open_guest(path):
+            reader = asyncio.StreamReader()
+            writer = MagicMock(spec=asyncio.StreamWriter)
+            leases.append((reader, writer))
+            return reader, writer
+
+        async def session(ws):
+            await ws.send_json({"ready": True})
+            await ws.receive()
+
+        with (
+            patch.object(asyncio, "open_unix_connection", open_guest),
+            patch.object(station, "signal_loop", session),
+        ):
+            for n in range(2):
+                async with await self.connect() as ws:
+                    self.assertIn("fresh", (await ws.receive_json())["stage"])
+                    self.assertEqual(len(leases), n + 1)
+                    reader, writer = leases[-1]
+                    reader.feed_data(b"READY\n")
+                    self.assertTrue((await ws.receive_json())["ready"])
+                    await ws.send_json({"type": "stop"})
+                    await ws.receive()
+                    writer.close.assert_called_once()
+
+    async def test_failed_or_cancelled_boot(self):
+        for cancel in (False, True):
+            reader = asyncio.StreamReader()
+            writer = MagicMock(spec=asyncio.StreamWriter)
+            with (
+                patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)),
+                patch.object(station, "signal_loop") as session,
+            ):
+                ws = await self.connect()
+                await ws.receive_json()
+                if cancel:
+                    await ws.send_json({"type": "stop"})
+                else:
+                    reader.feed_eof()
+                    self.assertIn("error", await ws.receive_json())
+                await ws.receive()
+                session.assert_not_awaited()
+                writer.close.assert_called_once()
+
     async def test_pad_wire(self):
         async def mock_peer(http, ws):
             async def no_messages():
@@ -82,6 +135,7 @@ class TestStation(AioHTTPTestCase):
             return None, no_messages
 
         with (
+            patch.object(station, "fresh_session", station.signal_loop),
             patch.object(android, "prepare"),
             patch.object(station, "connect_cvd", mock_peer),
             patch.object(android, "shell", return_value="RELAY_INPUT_OK") as shell,
@@ -138,7 +192,7 @@ class TestStation(AioHTTPTestCase):
             await ws.send_json({"ready": True})
             await ws.receive()
 
-        with patch.object(station, "signal_loop", mock_session):
+        with patch.object(station, "fresh_session", mock_session):
 
             async def connect():
                 return await self.client.ws_connect(

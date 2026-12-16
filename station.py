@@ -217,6 +217,40 @@ async def signal_loop(ws):
             await touch.release()
 
 
+async def fresh_session(ws):
+    await ws.send_json({"stage": "Starting a fresh Android device"})
+    try:
+        reader, writer = await a.open_unix_connection("/run/hamnet-relay/guest.sock")
+    except OSError as exc:
+        raise Problem("Fresh Android is unavailable. Check the guest manager.") from exc
+
+    async def boot():
+        if await a.wait_for(reader.readline(), 240) != b"READY\n":
+            raise Problem("Could not start a fresh Android device.")
+        return True
+
+    async def monitor():
+        await reader.read(1)
+        raise Problem("Android guest manager disconnected.")
+
+    try:
+        # Process heartbeat pongs and cancellation while the VM boots. Only
+        # one coroutine may read the browser socket at a time.
+        startup = a.create_task(boot())
+        browser = a.create_task(ws.receive())
+        try:
+            await a.wait((startup, browser), return_when=a.FIRST_COMPLETED)
+        finally:
+            browser.cancel()
+            startup.cancel()
+            await a.gather(browser, startup, return_exceptions=True)
+        if browser.cancelled() and startup.result():
+            await race(signal_loop(ws), monitor())
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
 async def station(request):
     origin = request.headers.get("Origin", "")
     if origin not in ORIGINS or origin.split("://")[-1] != request.host:
@@ -232,7 +266,7 @@ async def station(request):
     async with busy:
         await ws.prepare(request)
         try:
-            await signal_loop(ws)
+            await fresh_session(ws)
         except Exception as exc:
             logging.warning("Session ended (%s)", type(exc).__name__)
             if isinstance(exc, Problem):
