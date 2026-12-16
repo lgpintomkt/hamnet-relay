@@ -4,7 +4,25 @@
 
 **An installable web client for a remote QSO One station.** Open Relay in a browser to see the Android display, operate QSO One with touch or a keyboard, and send microphone audio to the station.
 
-The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay.
+The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay. This is the first ever **WebDV** system. It was built around **QSO One** today with the architecture to support additional platforms in the future.
+
+## What is WebDV?
+
+We use the term **WebDV** (Web-based Digital Voice) to describe a way of operating an amateur radio digital voice station remotely. The station runs the digital voice software. The operator uses a browser to listen, speak and control it.
+
+For example, a radio club can host a QSO One WebDV station on HAMNET, accessible over the RF backbone or a VPN tunnel. Using a 2.4 GHz, 5 GHz, or 6 GHz link, any ham operator can log in and connect to almost any major digital voice mode—AllStarLink, EchoLink, IAX Direct, DMR, System Fusion (YSF/FCS), D-STAR, P25, M17, and NXDN—plus QSO One’s Beacon rooms and remote HF SDR receivers.
+
+## How HAMNET Relay implements WebDV
+
+HAMNET Relay is a self-hosted implementation of WebDV. **QSO One is the first supported digital voice system.** We plan to support other systems in the future.
+
+- **Station owners** run Relay and QSO One on their own server. They manage user access, authentication, network routing, and Internet connectivity for QSO One.
+- **Operators** connect to the station over HAMNET using a desktop browser or the **installable Progressive Web App (PWA)**, which can be added installed on any Android or iOS smartphone for a native-like experience. Relay streams the station's display and audio to the client while sending microphone audio and controls back to the station.
+- **Dedicated single-operator sessions.** Each station serves one operator at a time—Relay spins up a fresh Android guest instance for each accepted connection and tears it down when the session ends.
+
+### Roadmap: Relay Lite
+
+Future releases will introduce **Relay Lite**, a dedicated native Android application designed to simplify operation on PoC radios and other streamlined PTT devices without needing a full remote screen interface.
 
 > [!IMPORTANT]
 > This first release is a single-user prototype bound to localhost. It has no operator authentication or session wipe. Anyone controlling the guest can access other Android apps and any accounts left signed in. See [security notes](SECURITY.md) before changing network access.
