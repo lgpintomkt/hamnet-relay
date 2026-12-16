@@ -462,3 +462,41 @@ video,
   border-top: 1px solid var(--line);
   font-size: 13px;
 }
+
+#station-name, #call-label, #contacts {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #b6c7d4;
+}
+#callsign, #contacts textarea {
+  display: block;
+  width: 100%;
+  color: #eff5fa;
+  background: #101c27;
+  border: 1px solid var(--line);
+  padding: 12px;
+  border-radius: 10px;
+  margin: 6px auto 14px;
+  text-align: center;
+  font-size: 16px;
+}
+#callsign { text-transform: uppercase; }
+.requesting .art { display: none; }
+#contacts {
+  padding: 18px;
+  background: #101923;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+#contacts strong {
+  display: block;
+  font: bold 32px monospace;
+  letter-spacing: .12em;
+  color: var(--mint);
+}
+#contacts h2 { font-size: 16px; color: white; margin: 18px 0 6px; }
+#contacts button { padding: 7px 10px; margin: 5px; }
+#contacts summary, #contacts a { color: var(--mint); cursor: pointer; }
+#contacts details { margin-top: 12px; }
+#contacts textarea { height: 110px; }
+#forget-browser { margin-top: 14px; background: transparent; }

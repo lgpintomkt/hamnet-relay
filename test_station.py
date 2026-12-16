@@ -215,6 +215,7 @@ class TestTunnel(AioHTTPTestCase):
     async def get_application(self):
         import tempfile
         from pathlib import Path
+        self.enterContext(patch.object(station, "ACCESS", None))
         base = station.APPROVALS
         folder = tempfile.TemporaryDirectory(dir=base if base.is_dir() else None)
         self.addCleanup(folder.cleanup)

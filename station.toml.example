@@ -1,0 +1,55 @@
+# Public station details. Replace these examples before running your own station.
+[station]
+name = "CR7CKE-2"
+operator = "CR7CKE"
+hostname = "cr7cke-2.wg.hamnet.cloud"
+location = "Fátima"
+municipality = "Ourém"
+country = "Portugal"
+
+[contact.hamnet_voip]
+extension = "237370235232"
+voice = true
+text = true
+
+[contact.winlink]
+address = "CR7CKE@winlink.org"
+hf = true
+hamnet = true
+show_instructions = true
+
+[[contact.winlink.gateways]]
+callsign = "DB0BT"
+host = "44.149.130.136"
+port = 8772
+
+[[contact.winlink.gateways]]
+callsign = "DM0CR"
+host = "44.149.130.40"
+port = 8772
+
+[[contact.winlink.gateways]]
+callsign = "DM0BT"
+host = "44.149.130.164"
+port = 8772
+
+[[contact.winlink.gateways]]
+callsign = "DB0EDQ"
+host = "44.149.177.226"
+port = 8772
+
+[[contact.rf]]
+name = "Serra da Estrela"
+callsign = "CQ0VSE"
+frequency = "145.600 MHz"
+offset = "-600 kHz"
+ctcss = "114.8 Hz"
+mode = "FM"
+
+[authorization]
+mode = "manual"
+require_callsign = true
+remember_browser = true
+default_duration = "30d"
+request_expiry = "24h"
+max_devices = 3

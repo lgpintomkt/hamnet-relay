@@ -16,6 +16,10 @@ if ip.ip_address(sys.argv[1]) not in ip.ip_network("44.128.0.0/10"):
         echo "Supply only the assigned hostname, e.g. cr7cke-2.wg.hamnet.cloud" >&2
         exit 1
     fi
+    if [[ ! -f station.toml ]]; then
+        echo "Copy station.toml.example to station.toml and check the operator contact details." >&2
+        exit 1
+    fi
     export HAMNET_ORIGIN="http://$ip"
     export COMPOSE_FILE="$COMPOSE_FILE:deploy/hamnet.yaml"
     set -- start
@@ -36,12 +40,12 @@ case "${1:-}" in
     fi
     exec bash start.sh
     ;;
-  approve)
-    exec docker compose exec -T backend python station.py approve "${2:?Supply the browser code}"
+  pending|users|approve|reject|extend|revoke)
+    exec docker compose exec -T backend python station.py "$@"
     ;;
   stop)
     python3 guest_manager.py --cleanup
     docker compose down
     ;;
-  *) echo "Use sudo bash wsl.sh build, start, hamnet IP [hostname], approve CODE or stop" >&2; exit 2 ;;
+  *) echo "Use sudo bash wsl.sh build, start, hamnet IP [hostname], pending, users, approve CODE [duration], reject CODE, extend CALL duration, revoke CALL or stop" >&2; exit 2 ;;
 esac
