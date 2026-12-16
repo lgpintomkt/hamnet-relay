@@ -2,11 +2,12 @@ const shell = [
     "/",
     "/style.css",
     "/app.js",
+    "/install.js",
     "/manifest.webmanifest",
     "/192.png",
     "/512.png",
   ],
-  version = "relay-static-4";
+  version = "relay-static-5";
 self.oninstall = (e) =>
   e.waitUntil(caches.open(version).then((cache) => cache.addAll(shell)));
 self.onactivate = (e) =>

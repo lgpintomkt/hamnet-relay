@@ -407,3 +407,58 @@ video,
   color: var(--mint);
   margin-bottom: 10px;
 }
+
+#add-app {
+  width: min(390px, 92vw);
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 24px;
+  color: #eff5fa;
+  background: #101a26;
+  border: 1px solid #2e4050;
+  border-radius: 20px;
+}
+#add-app::backdrop {
+  background: rgb(3 9 16 / 80%);
+}
+#add-app img {
+  border-radius: 12px;
+}
+#close-add {
+  height: 40px;
+  width: 40px;
+  font-size: 24px;
+  padding: 0;
+}
+#add-title {
+  margin: 18px 0 4px;
+  letter-spacing: -0.7px;
+}
+#add-host {
+  color: var(--mint);
+  font: 13px monospace;
+  overflow-wrap: anywhere;
+}
+#add-method {
+  margin: 24px 0 6px;
+  font-size: 16px;
+}
+#add-app p {
+  margin: 0;
+  font-size: 14px;
+}
+#download-link {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 20px 0 8px;
+  border-radius: 12px;
+  text-decoration: none;
+  font-weight: 600;
+}
+#add-app #add-tip {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
