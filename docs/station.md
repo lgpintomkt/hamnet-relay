@@ -1,5 +1,7 @@
 # Run a disposable station
 
+For an Ubuntu WSL host with hamnet-cuttlefish:local and a separate QSO One APK, follow the [WSL build and test guide](wsl.md) instead of the generic image setup below.
+
 Use a dedicated Linux Docker host with KVM, TUN, Compose v2 and Python 3.11+. Keep the existing relay-android container separate. This configuration replaces the old Relay Compose services when started. Schedule downtime and stop any previous Relay frontend first.
 
 ## Prepare a clean image

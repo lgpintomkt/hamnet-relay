@@ -31,23 +31,30 @@ def discard():
         run("rm", "-fv", ids)
 
 
-def launch(image):
+def launch(image, apk=None):
     backend = run("compose", "ps", "-q", "backend")
     if not re.fullmatch("[a-f0-9]{12,64}", backend):
         raise RuntimeError("Expected one running Relay backend")
+    options = []
+    if apk:
+        options = ["--device", "/dev/vhost-net", "--device", "/dev/vhost-vsock",
+                   "--mount", f"type=bind,src={apk},dst=/relay.apk,readonly"]
     return run("run", "-d", "--pull=never", "--name", NAME, "--label", LABEL,
                "--network", "container:" + backend, "--device", "/dev/kvm",
                "--device", "/dev/net/tun", "--cap-add", "NET_ADMIN",
-               "--log-driver", "none", image, timeout=60)
+               "--log-driver", "none", *options, image, timeout=60)
 
 
-def ready(cid, device):
+def ready(cid, device, apk=None):
     if run("inspect", "-f", "{{.State.Running}}", cid) != "true":
         raise RuntimeError("Guest exited")
     try:
-        run("exec", cid, ADB, "connect", SERIAL, timeout=5)
+        if apk:
+            run("exec", cid, "test", "-f", "/run/relay-installed", timeout=5)
+        binary = "/relay-base/bin/adb" if apk else ADB
+        run("exec", cid, binary, "connect", SERIAL, timeout=5)
         def adb(*args):
-            return run("exec", cid, ADB, "-s", SERIAL, "shell", *args, timeout=5)
+            return run("exec", cid, binary, "-s", SERIAL, "shell", *args, timeout=5)
         if adb("getprop", "sys.boot_completed") != "1":
             return False
         if not adb("pm", "path", "com.qsoone.qso_one").startswith("package:"):
@@ -65,12 +72,22 @@ class Lease(socketserver.BaseRequestHandler):
             return
         discard()
         try:
-            cid = launch(self.server.image)
+            apk = getattr(self.server, "apk", None)
+            cid = launch(self.server.image, apk)
             deadline = time.monotonic() + 180
+            last_step = None
             while time.monotonic() < deadline:
                 if select.select([sock], [], [], 1)[0]:
                     return
-                if ready(cid, self.server.device):
+                if apk:
+                    try:
+                        step = run("exec", cid, "cat", "/run/relay-step", timeout=5)
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                        step = "starting"
+                    if step != last_step and step in {"starting", "services", "create", "android", "install", "ready"}:
+                        print("WSL guest stage:", step, flush=True)
+                        last_step = step
+                if ready(cid, self.server.device, apk):
                     sock.sendall(b"READY\n")
                     sock.recv(1)  # EOF, even if the backend crashed
                     return
@@ -93,6 +110,12 @@ if __name__ == "__main__":
     with socketserver.UnixStreamServer(str(SOCKET), Lease) as server:
         os.chown(SOCKET, 0, 10001)
         SOCKET.chmod(0o660)
+        server.apk = os.environ.get("RELAY_APK")
+        if server.apk:
+            path = Path(server.apk).resolve(strict=True)
+            if not path.is_file() or "," in str(path):
+                raise ValueError("Invalid RELAY_APK file")
+            server.apk = str(path)
         server.image = image
         server.device = os.environ.get("CVD_ID", "cvd_1-1-1")
         server.serve_forever()
