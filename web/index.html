@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#090f17" />
+    <link rel="icon" href="/192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/style.css" />
+    <title>Relay • HAMNET</title>
+  </head>
+  <body>
+    <svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="arrow" viewBox="0 0 24 24">
+          <path d="M4 12h16m-7-7 7 7-7 7" />
+        </symbol>
+        <symbol id="mic" viewBox="0 0 24 24">
+          <rect x="9" y="2" width="6" height="13" rx="3" />
+          <path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3" />
+        </symbol>
+        <symbol id="speaker" viewBox="0 0 24 24">
+          <path d="M3 9h4l6-5v16l-6-5H3zM17 8q4 4 0 8m3-11q6 7 0 14" />
+        </symbol>
+        <symbol id="power" viewBox="0 0 24 24">
+          <path d="M12 2v10M6 5a9 9 0 1 0 12 0" />
+        </symbol>
+        <symbol id="expand" viewBox="0 0 24 24">
+          <path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6" />
+        </symbol>
+        <symbol id="back" viewBox="0 0 24 24">
+          <path d="M20 12H4m7-7-7 7 7 7" />
+        </symbol>
+      </defs>
+    </svg>
+    <header>
+      <div class="brand">
+        <img src="/192.png" alt="" />Relay <span>HAMNET</span>
+      </div>
+      <div class="tools">
+        <button class="install" hidden>Install app</button>
+      </div>
+    </header>
+    <main id="lobby">
+      <section class="art" aria-hidden="true">
+        <svg viewBox="0 0 680 280" class="sky">
+          <defs>
+            <radialGradient id="glow">
+              <stop stop-color="#35e4c1" stop-opacity=".24" />
+              <stop offset="1" stop-color="#35e4c1" stop-opacity="0" />
+            </radialGradient>
+            <linearGradient id="ridge" x2="0" y2="1">
+              <stop stop-color="#185453" />
+              <stop offset="1" stop-color="#090f17" />
+            </linearGradient>
+            <linearGradient id="fade">
+              <stop stop-color="white" stop-opacity="0" />
+              <stop offset=".22" stop-color="white" />
+              <stop offset=".78" stop-color="white" />
+              <stop offset="1" stop-color="white" stop-opacity="0" />
+            </linearGradient>
+            <mask id="edges">
+              <rect width="680" height="280" fill="url(#fade)" />
+            </mask>
+          </defs>
+          <g mask="url(#edges)">
+            <ellipse cx="340" cy="144" rx="305" ry="136" fill="url(#glow)" />
+            <g fill="none" stroke="#66e4ce" stroke-opacity=".16">
+              <circle cx="340" cy="109" r="43" />
+              <circle cx="340" cy="109" r="72" />
+              <circle cx="340" cy="109" r="105" />
+              <circle cx="340" cy="109" r="142" stroke-dasharray="2 7" />
+            </g>
+            <g fill="#97dad8">
+              <circle cx="228" cy="78" r="1.5" />
+              <circle cx="130" cy="122" r="1" />
+              <circle cx="443" cy="39" r="1" />
+              <circle cx="512" cy="113" r="1.6" />
+              <circle cx="270" cy="120" r="1" />
+              <circle cx="385" cy="61" r="1" />
+            </g>
+            <circle
+              class="wave"
+              cx="340"
+              cy="109"
+              r="28"
+              fill="none"
+              stroke="#62f2c9"
+            />
+            <g
+              stroke="#86ffe0"
+              fill="none"
+              stroke-linecap="round"
+              stroke-width="2.7"
+            >
+              <path
+                d="M326 95q-12 14 0 28m28-28q12 14 0 28M318 87q-20 22 0 44m44-44q20 22 0 44"
+              />
+              <path
+                d="M340 110v21l-18 83m18-83 18 83m-32-18 25-18-18-14 11-12m10 44-25-18 18-14-11-12"
+              />
+            </g>
+            <circle cx="340" cy="109" r="6" fill="#a2ffe4" />
+            <path
+              d="M0 193l72-38 66 28 53-23 32 19 46 7 62 37 96-45 24 3 65-34 36 21 41-9 87 30V280H0"
+              fill="#123d43"
+            />
+            <path
+              d="M0 150l43 5 61 43 23-5 58 26 44-7 69 13 44 14 50-7 63-31 34-4 74-23 62 14 55-22V280H0"
+              fill="url(#ridge)"
+              stroke="#236a63"
+            />
+            <path
+              d="M0 210l83 1 53 24 52-6 49 12 61-28 44-9 19 7 94 33 60-15 33 4 72-31 60 14V280H0"
+              fill="#090f17"
+              stroke="#328377"
+            />
+          </g>
+        </svg>
+      </section>
+      <div class="eyebrow"><i></i><span id="badge">Remote station</span></div>
+      <h1>QSO One</h1>
+      <div id="idle" hidden>
+        <p id="intro">Station disconnected.</p>
+        <button id="connect" class="primary">
+          Reconnect <svg><use href="#arrow" /></svg>
+        </button>
+      </div>
+      <div id="loading">
+        <div class="meter"><div></div></div>
+        <p id="phase" role="status">Connecting to the station…</p>
+        <button id="cancel">Cancel</button>
+      </div>
+      <p role="alert" id="error"></p>
+    </main>
+    <footer><span id="foot">Relay • Station access</span><time></time></footer>
+    <section id="live" hidden>
+      <div class="livehead">
+        <strong><i></i> QSO One</strong
+        ><button class="install" hidden>Install app</button
+        ><button id="end">
+          <svg><use href="#power" /></svg>Disconnect
+        </button>
+      </div>
+      <div id="screen">
+        <video
+          tabindex="0"
+          aria-label="QSO One Android display"
+          playsinline
+          muted
+          autoplay
+        ></video
+        ><audio autoplay></audio>
+      </div>
+      <div class="dock">
+        <button id="back" aria-label="Android back" title="Android back">
+          <svg><use href="#back" /></svg>
+        </button>
+        <button id="talk" aria-pressed="false">
+          <svg><use href="#mic" /></svg><span>Mic off</span>
+        </button>
+        <button id="sound" aria-label="Enable or mute station audio">
+          <svg><use href="#speaker" /></svg><span>Sound</span>
+        </button>
+        <input
+          id="volume"
+          aria-label="Volume"
+          type="range"
+          min="0"
+          max="1"
+          value=".8"
+          step=".05"
+        />
+        <button id="full" aria-label="Full screen" title="Full screen">
+          <svg><use href="#expand" /></svg>
+        </button>
+      </div>
+      <div id="toast" role="status" hidden></div>
+    </section>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

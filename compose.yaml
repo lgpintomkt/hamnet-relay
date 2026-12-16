@@ -1,0 +1,38 @@
+name: relay-pwa
+services:
+  backend:
+    build: .
+    network_mode: "container:${ANDROID_CONTAINER:-relay-android}"
+    environment:
+      CVD_ID: "${CVD_ID:-cvd_1-1-1}"
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    volumes:
+      - socket:/run/relay
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/relay/owned/app.sock')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  browser:
+    image: nginx:alpine
+    user: "10001:10001"
+    entrypoint: ["nginx","-g","daemon off;"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:9443:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - socket:/run/relay:ro
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+volumes:
+  socket:

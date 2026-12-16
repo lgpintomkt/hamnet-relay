@@ -1,0 +1,378 @@
+"use strict";
+const $ = (s) => document.querySelector(s),
+  video = $("video"),
+  audio = $("audio");
+let current, toastTimer, installPrompt;
+function clock() {
+  $("time").textContent = new Date().toISOString().slice(11, 19) + " UTC";
+}
+clock();
+setInterval(clock, 1000);
+const installButtons = document.querySelectorAll(".install");
+function showInstall(enabled) {
+  for (const b of installButtons) b.hidden = !enabled;
+}
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  showInstall(true);
+});
+for (const b of installButtons)
+  b.onclick = async () => {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      showInstall(false);
+    }
+  };
+window.addEventListener("appinstalled", () => showInstall(false));
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+function valid(s) {
+  return current === s;
+}
+function progress(s, msg, pct) {
+  if (!valid(s)) return;
+  s.progress = Math.max(s.progress || 0, pct);
+  $(".meter div").style.width = s.progress + "%";
+  $("#phase").textContent = msg;
+}
+function notice(msg) {
+  clearTimeout(toastTimer);
+  $("#toast").hidden = false;
+  $("#toast").textContent = msg;
+  toastTimer = setTimeout(() => ($("#toast").hidden = true), 4200);
+}
+function send(s, data) {
+  if (s.ws?.readyState === 1) s.ws.send(JSON.stringify(data));
+}
+function input(s, data) {
+  if (s.input?.readyState === "open") s.input.send(JSON.stringify(data));
+}
+function lift(s) {
+  if (s?.finger == null) return;
+  input(s, { ...s.point, down: 0 });
+  s.finger = null;
+}
+function mute(s) {
+  if (!s) return;
+  s.track?.stop();
+  s.track = null;
+  if (s.sender) s.sender.replaceTrack(null).catch(() => {});
+  $("#talk").setAttribute("aria-pressed", "false");
+  $("#talk span").textContent = "Mic off";
+}
+function stop(s, msg = "") {
+  if (!s || !valid(s)) return;
+  current = null;
+  clearTimeout(s.timeout);
+  clearTimeout(s.lost);
+  clearTimeout(s.micTimer);
+  lift(s);
+  releaseKeys(s);
+  mute(s);
+  send(s, { type: "stop" });
+  s.pc?.close();
+  s.ws?.close();
+  video.srcObject = null;
+  audio.srcObject = null;
+  $("#talk").disabled = false;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  $("#idle").hidden = false;
+  $("#loading").hidden = true;
+  $("#live").hidden = true;
+  $("#toast").hidden = true;
+  document.body.classList.remove("waiting", "connected");
+  $("#intro").textContent = msg
+    ? "Connection interrupted."
+    : "Station disconnected.";
+  $("#error").textContent = msg;
+}
+function soundState() {
+  const off = audio.paused || audio.muted;
+  $("#sound span").textContent = off ? "Enable audio" : "Mute";
+  $("#sound").setAttribute("aria-pressed", String(!off));
+}
+$("#sound").onclick = async () => {
+  if (!audio.srcObject) {
+    notice("No Android audio track yet.");
+    return;
+  }
+  if (!audio.paused && !audio.muted) audio.muted = true;
+  else {
+    audio.muted = false;
+    await audio.play().catch(() => notice("Allow audio in your browser."));
+  }
+  soundState();
+};
+audio.onplay = audio.onpause = soundState;
+$("#volume").oninput = () => (audio.volume = Number($("#volume").value));
+$("#volume").oninput();
+function startSignal(s) {
+  const ws = (s.ws = new WebSocket(
+    (location.protocol === "https:" ? "wss://" : "ws://") +
+      location.host +
+      "/session",
+  ));
+  ws.onclose = () =>
+    stop(s, "Connection lost. Check the station and try again.");
+  let queue = Promise.resolve();
+  ws.onmessage = (e) => {
+    queue = queue
+      .then(async () => {
+        if (!valid(s)) return;
+        const m = JSON.parse(e.data);
+        if (m.error) throw Error(m.error);
+        if (m.stage) progress(s, m.stage, Math.min(70, s.progress + 12));
+        if (m.ready) peer(s);
+        if (m.signal) await signal(s, m.signal);
+      })
+      .catch((e) => stop(s, e.message));
+  };
+}
+function connect() {
+  if (current) return;
+  const s = (current = { progress: 0, candidates: [], keys: new Set() });
+  $("#error").textContent = "";
+  $("#idle").hidden = true;
+  $("#loading").hidden = false;
+  document.body.classList.add("waiting");
+  progress(s, "Connecting to the station…", 8);
+  s.timeout = setTimeout(
+    () =>
+      stop(s, "Timed out waiting for Android video. Check Cuttlefish and ADB."),
+    95000,
+  );
+  try {
+    startSignal(s);
+  } catch (e) {
+    stop(s, e.message);
+  }
+}
+$("#connect").onclick = connect;
+$("#end").onclick = $("#cancel").onclick = () => stop(current);
+$("#back").onclick = () => send(current, { type: "back" });
+$("#full").onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await $("#live").requestFullscreen();
+  } catch {
+    notice("Full screen is unavailable in this browser.");
+  }
+};
+function peer(s) {
+  const pc = (s.pc = new RTCPeerConnection({ iceServers: [] }));
+  progress(s, "Connecting audio and video", 75);
+  s.input = pc.createDataChannel("input-channel");
+  s.input.onopen = () => reveal(s);
+  s.input.onclose = () => stop(s, "Touch connection closed.");
+  pc.ondatachannel = (e) => {
+    if (e.channel.label === "device-control") s.control = e.channel;
+  };
+  pc.onicecandidate = (e) => {
+    if (e.candidate)
+      send(s, { type: "ice-candidate", candidate: e.candidate.toJSON() });
+  };
+  pc.onconnectionstatechange = () => {
+    if (!valid(s)) return;
+    if (pc.connectionState === "failed")
+      return stop(s, "WebRTC failed. Check Cuttlefish networking.");
+    if (pc.connectionState === "disconnected") {
+      lift(s);
+      mute(s);
+      clearTimeout(s.lost);
+      s.lost = setTimeout(() => stop(s, "Media link lost."), 5000);
+    }
+    if (pc.connectionState === "connected") {
+      clearTimeout(s.lost);
+      progress(s, "Waiting for the first frame", 90);
+      reveal(s);
+    }
+  };
+  pc.ontrack = ({ track, streams }) => {
+    if (!valid(s)) return;
+    if (track.kind === "audio") {
+      audio.srcObject = new MediaStream([track]);
+      audio.muted = false;
+      audio.play().catch(soundState);
+    } else if (!s.video || streams[0]?.id === "display_0") {
+      s.video = track;
+      s.label = streams[0]?.id?.startsWith("display_")
+        ? streams[0].id
+        : "display_0";
+      video.onplaying = () => {
+        s.playing = true;
+        reveal(s);
+      };
+      video.srcObject = new MediaStream([track]);
+      video
+        .play()
+        .catch(() =>
+          stop(s, "Video playback failed. Check browser permissions."),
+        );
+    }
+  };
+  send(s, { type: "request-offer", ice_servers: [] });
+}
+async function reveal(s) {
+  if (
+    !valid(s) ||
+    s.active ||
+    !s.playing ||
+    s.pc.connectionState !== "connected" ||
+    s.input.readyState !== "open"
+  )
+    return;
+  s.active = true;
+  clearTimeout(s.timeout);
+  progress(s, "Station ready", 100);
+  document.body.classList.add("connected");
+  $("#live").hidden = false;
+  video.focus({ preventScroll: true });
+  soundState();
+  if (audio.paused) notice("Select Enable audio to hear the station.");
+}
+async function signal(s, m) {
+  const pc = s.pc;
+  if (m.type === "error") throw Error("Cuttlefish rejected the media session.");
+  if (m.type === "ice-candidate") {
+    const c =
+      typeof m.candidate === "string"
+        ? { candidate: m.candidate, sdpMid: m.mid, sdpMLineIndex: m.mLineIndex }
+        : m.candidate;
+    if (!pc.remoteDescription) s.candidates.push(c);
+    else await pc.addIceCandidate(c);
+  } else if (m.type === "offer" || m.type === "answer") {
+    await pc.setRemoteDescription({ type: m.type, sdp: m.sdp });
+    for (const c of s.candidates.splice(0)) await pc.addIceCandidate(c);
+    if (m.type === "offer") {
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      send(s, answer);
+    } else {
+      clearTimeout(s.micTimer);
+      $("#talk").disabled = false;
+    }
+  }
+}
+$("#talk").onclick = async () => {
+  const s = current;
+  if (!s?.active) return;
+  if (s.track) {
+    mute(s);
+    return;
+  }
+  $("#talk").disabled = true;
+  let track;
+  try {
+    [track] = (
+      await navigator.mediaDevices.getUserMedia({ audio: true })
+    ).getAudioTracks();
+    if (!valid(s) || document.hidden) {
+      track.stop();
+      return;
+    }
+    s.track = track;
+    track.onended = () => {
+      if (valid(s) && s.track === track) mute(s);
+    };
+    if (s.sender) await s.sender.replaceTrack(track);
+    else {
+      s.sender = s.pc.addTrack(track);
+      const offer = await s.pc.createOffer();
+      await s.pc.setLocalDescription(offer);
+      send(s, offer);
+      s.micTimer = setTimeout(() => {
+        if (valid(s) && s.pc.signalingState !== "stable")
+          stop(s, "Android did not accept the microphone.");
+      }, 15000);
+    }
+    if (valid(s) && s.track) {
+      $("#talk").setAttribute("aria-pressed", "true");
+      $("#talk span").textContent = "Mic on";
+      notice("Microphone shared with Android. Use QSO One’s PTT to talk.");
+    }
+  } catch (e) {
+    track?.stop();
+    if (valid(s)) {
+      mute(s);
+      notice("Microphone unavailable. Check site permissions.");
+    }
+  } finally {
+    if (valid(s)) $("#talk").disabled = false;
+  }
+};
+function touch(e) {
+  const s = current;
+  if (!s?.active || !video.videoWidth) return;
+  const r = video.getBoundingClientRect();
+  const k = Math.min(r.width / video.videoWidth, r.height / video.videoHeight);
+  const x = (e.clientX - r.left - r.width / 2) / k + video.videoWidth / 2;
+  const y = (e.clientY - r.top - r.height / 2) / k + video.videoHeight / 2;
+  if (x < 0 || y < 0 || x >= video.videoWidth || y >= video.videoHeight)
+    return lift(s);
+  if (e.type === "pointerdown") {
+    video.focus({ preventScroll: true });
+    s.finger = e.pointerId;
+    video.setPointerCapture(e.pointerId);
+  }
+  s.point = {
+    type: "multi-touch",
+    id: [1],
+    x: [Math.floor(x)],
+    y: [Math.floor(y)],
+    down: 1,
+    device_label: s.label,
+  };
+  input(s, s.point);
+}
+video.onpointerdown = (e) => {
+  if (current?.finger == null && e.button === 0) touch(e);
+};
+video.onpointermove = (e) => {
+  if (current?.finger === e.pointerId) touch(e);
+};
+video.onpointerup =
+  video.onpointercancel =
+  video.onlostpointercapture =
+    (e) => {
+      if (current?.finger === e.pointerId) lift(current);
+    };
+video.oncontextmenu = (e) => e.preventDefault();
+window.onblur = () => {
+  lift(current);
+  releaseKeys(current);
+};
+window.onpagehide = () => stop(current);
+document.onvisibilitychange = () => {
+  if (document.hidden && current) {
+    lift(current);
+    mute(current);
+  }
+};
+
+function releaseKeys(s) {
+  if (!s) return;
+  for (const code of s.keys)
+    input(s, { type: "keyboard", keycode: code, event_type: "keyup" });
+  s.keys.clear();
+}
+video.onkeydown = video.onkeyup = (e) => {
+  const s = current;
+  if (
+    !s?.active ||
+    e.metaKey ||
+    e.ctrlKey ||
+    e.altKey ||
+    ["Tab", "Escape"].includes(e.code)
+  )
+    return;
+  e.preventDefault();
+  if (e.type === "keydown") s.keys.add(e.code);
+  else s.keys.delete(e.code);
+  input(s, { type: "keyboard", keycode: e.code, event_type: e.type });
+};
+video.onblur = () => releaseKeys(current);
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted && !current) connect();
+});
+connect();

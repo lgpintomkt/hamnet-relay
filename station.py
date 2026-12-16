@@ -1,0 +1,302 @@
+"""One backend per dedicated Cuttlefish device. Only normalized signaling crosses the API."""
+
+import asyncio as a
+import logging
+import os
+import re
+from pathlib import Path
+
+from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
+
+import android
+from android import Problem
+
+ROOT = Path(__file__).parent / "web"
+DEVICE = os.getenv("CVD_ID", "cvd_1-1-1")
+EXTERNAL = os.getenv("PUBLIC_ORIGIN", "")
+ORIGINS = {"http://localhost:9443", "http://127.0.0.1:9443"}
+if EXTERNAL:
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?", EXTERNAL):
+        raise SystemExit(
+            "PUBLIC_ORIGIN must be an HTTPS origin without a trailing slash"
+        )
+    ORIGINS.add(EXTERNAL)
+CVD = "https://127.0.0.1:1443"
+busy = a.Lock()
+
+
+async def polled(http, ws):
+    async with http.post(
+        CVD + "/polled_connections", json={"device_id": DEVICE}, raise_for_status=True
+    ) as resp:
+        cid = (await resp.json(content_type=None))["connection_id"]
+    if not re.fullmatch(r"[\w.-]+", cid):
+        raise Problem("Invalid device connection.")
+    route = CVD + "/polled_connections/" + cid
+
+    async def send(payload):
+        async with http.post(
+            route + "/:forward", json={"payload": payload}, raise_for_status=True
+        ):
+            pass
+
+    async def read():
+        offset = 0
+        while True:
+            async with http.get(
+                route + f"/messages?start={offset}", raise_for_status=True
+            ) as r:
+                messages = await r.json(content_type=None)
+            for msg in messages:
+                await ws.send_json({"signal": msg["payload"]})
+                offset += 1
+            await a.sleep(0.2)
+
+    return send, read
+
+
+async def connect_cvd(http, ws):
+    try:
+        peer = await http.ws_connect(CVD + f"/devices/{DEVICE}/connect", heartbeat=20)
+        info = await peer.receive_json(timeout=5)
+        if "device_info" not in info:
+            await peer.close()
+            return await polled(http, ws)
+    except (ClientError, TimeoutError, TypeError):
+        return await polled(http, ws)
+
+    async def read():
+        async for msg in peer:
+            if msg.type != WSMsgType.TEXT:
+                break
+            obj = msg.json()
+            if "payload" in obj:
+                await ws.send_json({"signal": obj["payload"]})
+            elif "error" in obj:
+                break
+        raise Problem("Android signaling stopped.")
+
+    return peer.send_json, read
+
+
+async def race(*jobs):
+    tasks = [a.create_task(c) for c in jobs]
+    try:
+        done, _ = await a.wait(tasks, return_when=a.FIRST_COMPLETED)
+        for t in done:
+            t.result()
+    finally:
+        for t in tasks:
+            t.cancel()
+        await a.gather(*tasks, return_exceptions=True)
+
+
+DPAD = {
+    name: "input dpad keyevent KEYCODE_DPAD_" + name
+    for name in ("UP", "DOWN", "LEFT", "RIGHT", "CENTER")
+}
+
+
+DPAD.update(
+    {
+        "NEXT": "input keyevent KEYCODE_TAB",
+        "PREV": "input keycombination KEYCODE_SHIFT_LEFT KEYCODE_TAB",
+        "ENTER": "input keyevent KEYCODE_ENTER",
+    }
+)
+
+
+async def command_ok(command):
+    # Legacy adb shell merges output into a single stream. Check the exit status
+    # instead of treating harmless output as failure.
+    out = await android.shell(command + " && echo RELAY_INPUT_OK", 3)
+    return out.strip().endswith("RELAY_INPUT_OK")
+
+
+class GuestTouch:
+    def __init__(self):
+        self.size = None
+        self.last = None
+
+    async def perform(self, data):
+        action = data.get("action")
+        if action not in ("tap", "down", "move", "up", "cancel"):
+            return False
+        if action in ("up", "cancel"):
+            if not self.last:
+                return False
+            x, y = self.last
+        else:
+            u, v = data.get("u"), data.get("v")
+            if not all(type(n) is int and 0 <= n <= 65535 for n in (u, v)):
+                return False
+            if (action == "move") != bool(self.last):
+                return False
+            if not self.size:
+                sizes = re.findall(
+                    r"(?:Physical|Override) size: (\d+)x(\d+)",
+                    await android.shell("wm size", 3),
+                )
+                if not sizes:
+                    return False
+                self.size = tuple(map(int, sizes[-1]))
+            w, h = self.size
+            x, y = u * w // 65536, v * h // 65536
+        if action == "tap":
+            return await command_ok(f"input touchscreen tap {x} {y}")
+        if action in ("down", "move"):
+            self.last = x, y
+        ok = await command_ok(f"input touchscreen motionevent {action.upper()} {x} {y}")
+        if action in ("up", "cancel") or not ok:
+            self.last = None
+        return ok
+
+    async def release(self):
+        if self.last:
+            try:
+                await self.perform({"action": "cancel"})
+            except (TimeoutError, OSError, Problem, a.IncompleteReadError):
+                pass
+
+
+async def navigate(key):
+    # Only these fixed navigation commands can reach ADB.
+    if isinstance(key, str) and key in DPAD:
+        return await command_ok(DPAD[key])
+    return False
+
+
+async def signal_loop(ws):
+    async def notify(text):
+        await ws.send_json({"stage": text})
+
+    await a.wait_for(android.prepare(notify), 60)
+    if ws.closed:
+        return
+    await notify("Linking display and audio")
+    # Cuttlefish's self-signed HTTPS endpoint is fixed to loopback in its network namespace.
+    async with ClientSession(
+        connector=TCPConnector(ssl=False), trust_env=False
+    ) as http:
+        send, read = await connect_cvd(http, ws)
+        touch = GuestTouch()
+        await ws.send_json({"ready": True, "dpad": True, "pointer": True})
+
+        async def receive():
+            async for m in ws:
+                if m.type != WSMsgType.TEXT:
+                    break
+                data = m.json()
+                kind = data.get("type")
+                if kind in ("offer", "answer"):
+                    await send(dict(type=kind, sdp=data["sdp"]))
+                elif kind == "ice-candidate":
+                    await send(dict(type=kind, candidate=data["candidate"]))
+                elif kind == "request-offer":
+                    await send({"type": kind, "ice_servers": []})
+                elif kind == "pointer":
+                    try:
+                        ok = await touch.perform(data)
+                    except (TimeoutError, OSError, Problem, a.IncompleteReadError):
+                        ok = False
+                    await ws.send_json({"pointerOK": ok})
+                elif kind == "dpad":
+                    try:
+                        ok = await navigate(data.get("key"))
+                    except (TimeoutError, OSError, Problem, a.IncompleteReadError):
+                        ok = False
+                    await ws.send_json({"padOK": ok})
+                elif kind == "back":
+                    await android.shell("input keyevent KEYCODE_BACK")
+                elif kind == "stop":
+                    break
+
+        try:
+            await race(receive(), read())
+        finally:
+            await touch.release()
+
+
+async def station(request):
+    origin = request.headers.get("Origin", "")
+    if origin not in ORIGINS or origin.split("://")[-1] != request.host:
+        raise web.HTTPForbidden()
+    ws = web.WebSocketResponse(heartbeat=50, max_msg_size=131072, compress=False)
+    if busy.locked():
+        await ws.prepare(request)
+        await ws.send_json(
+            {"error": "Station in use. Close the other Relay tab, then retry."}
+        )
+        await ws.close()
+        return ws
+    async with busy:
+        await ws.prepare(request)
+        try:
+            await signal_loop(ws)
+        except Exception as exc:
+            logging.warning("Session ended (%s)", type(exc).__name__)
+            if isinstance(exc, Problem):
+                msg = str(exc)
+            elif isinstance(exc, TimeoutError):
+                msg = "The station took too long to respond. Check Android and retry."
+            else:
+                msg = "Cannot reach the Android stream. Check Cuttlefish and the device ID."
+            if not ws.closed:
+                try:
+                    await ws.send_json({"error": msg})
+                except ConnectionError:
+                    pass
+        finally:
+            await ws.close()
+    return ws
+
+
+@web.middleware
+async def protect(req, handler):
+    if req.host not in {o.split("://")[-1] for o in ORIGINS}:
+        raise web.HTTPForbidden()
+    response = await handler(req)
+    if not response.prepared:
+        response.headers.update(
+            {
+                "Content-Security-Policy": "default-src 'self'; connect-src 'self' ws://"
+                + req.host
+                + " wss://"
+                + req.host
+                + "; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'",
+                "Permissions-Policy": "camera=(), microphone=(self), geolocation=()",
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            }
+        )
+    return response
+
+
+async def index(req):
+    return web.FileResponse(ROOT / "index.html")
+
+
+async def status(req):
+    return web.json_response({"busy": busy.locked()})
+
+
+def build():
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", DEVICE):
+        raise ValueError("Invalid CVD_ID")
+    app = web.Application(middlewares=[protect])
+    app.router.add_get("/", index)
+    app.router.add_get("/status", status)
+    app.router.add_get("/session", station)
+    app.router.add_static("/", ROOT)
+    return app
+
+
+if __name__ == "__main__":
+    os.umask(0o007)
+    web.run_app(
+        build(),
+        path="/run/relay/owned/app.sock",
+        access_log=None,
+        handler_cancellation=True,
+    )
