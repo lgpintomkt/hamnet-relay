@@ -140,7 +140,7 @@ function connect() {
   s.timeout = setTimeout(
     () =>
       stop(s, "Timed out waiting for Android video. Check Cuttlefish and ADB."),
-    95000,
+    335000,
   );
   try {
     startSignal(s);

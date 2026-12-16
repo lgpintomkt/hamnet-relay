@@ -1,0 +1,5 @@
+# Example only. Match the UDP range and advertised ICE address in your image.
+services:
+  backend:
+    ports:
+      - "192.0.2.10:15550-15559:15550-15559/udp"
