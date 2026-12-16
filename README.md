@@ -1,5 +1,7 @@
 # HAMNET Relay
 
+![HAMNET-HOIP Bridge banner](docs/hamnet-relay-banner.png)
+
 **An installable web client for a remote QSO One station.** Open Relay in a browser to see the Android display, operate QSO One with touch or a keyboard, and send microphone audio to the station.
 
 The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay.
