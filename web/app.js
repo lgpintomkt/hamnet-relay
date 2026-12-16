@@ -76,6 +76,7 @@ function stop(s, msg = "") {
     ? "Connection interrupted."
     : "Station disconnected.";
   $("#error").textContent = msg;
+  if (tunnel) window.refreshAccess?.();
 }
 function soundState() {
   const off = audio.paused || audio.muted;
@@ -439,6 +440,7 @@ if (tunnel) {
   $("#talk").hidden = true;
   $("#intro").textContent = "The station owner must approve each session.";
   $("#connect").firstChild.textContent = "Request session ";
+  window.stationAccess?.(connect);
   $("#sound").hidden = true;
   $("#volume").hidden = true;
   $("#badge").textContent = "WebDV · Checking station";

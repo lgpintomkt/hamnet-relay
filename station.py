@@ -12,6 +12,7 @@ from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
 
+import access
 import android
 from android import Problem
 
@@ -44,6 +45,8 @@ def tunnel_origins():
     return origins
 
 
+CONFIG = os.getenv("STATION_CONFIG")
+ACCESS = access.Registry(CONFIG, "/var/lib/relay/owned/access.db") if CONFIG else None
 APPROVALS = Path("/run/relay/owned")
 GUEST_SOCKET = Path("/run/hamnet-relay/guest.sock")
 APPROVAL_SECONDS = 120
@@ -372,6 +375,32 @@ async def remote_session(ws):
         await fresh_session(ws, remote=True)
 
 
+async def browser_access(req):
+    if not via_tunnel(req) or ACCESS is None:
+        if req.method == "GET":
+            return web.json_response({"enabled": False})
+        raise web.HTTPForbidden()
+    token = req.cookies.get(access.COOKIE, "")
+    if req.method == "GET":
+        return web.json_response({"enabled": True, **ACCESS.public, **ACCESS.state(token)})
+    if req.headers.get("Origin") != "http://" + req.host or req.content_type != "application/json":
+        raise web.HTTPForbidden()
+    if req.path == "/access/forget":
+        ACCESS.forget(token)
+        response = web.json_response({"status": "new"})
+        response.del_cookie(access.COOKIE)
+        return response
+    try:
+        data = await req.json()
+        token, state = ACCESS.request(token, data.get("callsign") if isinstance(data, dict) else None)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    response = web.json_response(state)
+    response.set_cookie(access.COOKIE, token, httponly=True, samesite="Strict",
+                        path="/", max_age=400 * 86400)
+    return response
+
+
 async def station(request):
     origin = request.headers.get("Origin", "")
     remote = via_tunnel(request)
@@ -388,13 +417,19 @@ async def station(request):
         return ws
     await ws.prepare(request)
     try:
-        if remote:
+        if remote and ACCESS is None:
             await remote_session(ws)
         elif busy.locked():
             raise Problem("Station in use. Try again later.")
         else:
             async with busy:
-                await fresh_session(ws)
+                if remote:
+                    state = ACCESS.state(request.cookies.get(access.COOKIE, ""), consume=True)
+                    if state["status"] != "approved":
+                        raise Problem("Request approval before connecting.")
+                    await fresh_session(ws, remote=True)
+                else:
+                    await fresh_session(ws)
     except Exception as exc:
         logging.warning("Session ended (%s)", type(exc).__name__)
         if isinstance(exc, Problem):
@@ -460,16 +495,27 @@ def build():
     app.router.add_get("/", index)
     app.router.add_get("/status", status)
     app.router.add_get("/health", health)
+    app.router.add_get("/access", browser_access)
+    app.router.add_post("/access/request", browser_access)
+    app.router.add_post("/access/forget", browser_access)
     app.router.add_get("/session", station)
     app.router.add_static("/", ROOT)
     return app
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and ACCESS is not None:
+        try:
+            print(ACCESS.command(sys.argv[1:]))
+        except ValueError as exc:
+            sys.exit(str(exc))
+        sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "approve":
         approve(sys.argv[2])
         print("Approved one WebDV request")
         sys.exit(0)
+    if len(sys.argv) > 1:
+        sys.exit("Start the HAMNET profile to manage authorizations")
     os.umask(0o007)
     for pattern in ("pending-*", "approved-*"):
         for stale in APPROVALS.glob(pattern):
