@@ -2,7 +2,30 @@
 
 This optional WSL profile serves the Relay page, health check and WebSocket signaling over HTTP port 80. The station owner approves each remote session locally. Keep the telephone bridge separate. Localhost and existing HTTPS deployments retain their behavior.
 
-**Use a controlled test station.** HTTP exposes the page and signaling to observation or modification. A local approval limits who can start a guest but cannot authenticate the connection against interception. Do not enter credentials or use personal accounts. Approval gives control of the entire disposable Android guest if a media route is available. The port 80 tunnel alone cannot carry Cuttlefish's direct WebRTC connection. WebRTC uses encrypted media and the microphone is unavailable on remote HTTP. If encrypted media is prohibited on your path, limit testing to the page, health check and approval prompt. Cancel without approving.
+**Owner security notice.** HTTP exposes the page, screen contents, taps and signaling to observation or modification. Approval cannot protect the connection from interception. Explain this to operators before authorizing a test. Use a disposable guest with no credentials or personal data. Do not sign in with a real account or leave the station open unattended.
+
+## Using an assigned address
+
+In Ubuntu WSL stop the previous WebDV WireProxy and guest manager with Ctrl+C in their respective terminals. Run `sudo bash wsl.sh stop` in the old checkout. Leave the HOIP bridge running. In the new checkout, start the station with the address and exact assigned hostname. Omit the hostname for IP-only operation.
+
+```bash
+sudo bash wsl.sh hamnet 44.148.209.191 cr7cke-2.wg.hamnet.cloud
+```
+
+In a second terminal test the listener directly, bypassing DNS. Then restart the dedicated WireProxy with the existing configuration.
+
+```bash
+curl --noproxy '*' -fsS -H 'Host: cr7cke-2.wg.hamnet.cloud' http://127.0.0.1:18080/health
+wireproxy -n -c ~/webdv.conf && wireproxy -c ~/webdv.conf -i 127.0.0.1:9080
+```
+
+In Firefox on another HAMNET connection, compare [hostname health](http://cr7cke-2.wg.hamnet.cloud/health) with [IP health](http://44.148.209.191/health). Both should return JSON with approval_required true. If just the name fails to resolve, check that the client or its proxy uses a resolver that knows this HAMNET name and that the browser proxy rules include both destinations. If you see 403, verify the Host and the exact hostname passed at startup. The launcher does not register DNS or modify WireGuard.
+
+## Display and controls
+
+After approval, the HAMNET profile sends an Android screen image over the existing WebSocket, then updates at most once per second. It skips unchanged images, keeps only a digest for comparison, and writes no screenshots to disk. RF bandwidth depends on display size and activity. Test with taps, the Android on-screen keyboard and Back. Disconnect to release the guest. The HTTP profile does not relay audio, microphone, PTT, swipe gestures or full-motion video. Localhost and HTTPS retain WebRTC. If a browser blocks local playback, choose **Start video**.
+
+The approval code must be verified independently. In a third Ubuntu terminal in the new checkout use `sudo bash wsl.sh approve 0123456789` with the actual code within two minutes.
 
 ## Switch from the probe
 
@@ -35,13 +58,13 @@ wireproxy -n -c ~/webdv.conf && wireproxy -c ~/webdv.conf -i 127.0.0.1:9080
 ```
 
 5. From a different HAMNET client, open http://44.148.209.191/health and then http://44.148.209.191/ over HTTP. The health endpoint reports the backend, busy flag and presence of the guest socket. Socket presence alone cannot prove the manager or media path is working. Opening the page does not boot a guest. Select **Request session**. A ten-digit number confirms the WebSocket round trip. Cancel to finish a signaling-only test.
-6. Only for a trusted test where WebRTC is permitted, verify the number independently with the operator and run the following in a third WSL terminal in the new checkout within two minutes. Replace 0123456789 with the actual code, keeping leading zeros.
+6. For a supervised test, verify the number independently with the operator and run the following in a third WSL terminal in the new checkout within two minutes. Replace 0123456789 with the actual code, keeping leading zeros.
 
 ```bash
 sudo bash wsl.sh approve 0123456789
 ```
 
-A new Android guest should start. If video cannot connect, cancel the request. The browser needs a route to the guest's WebRTC candidates. Do not open ADB, Cuttlefish management ports or the regular localhost port 9443 to HAMNET. Do not change the Internet connection used by QSO One.
+A new Android guest should start. The screen should appear after QSO One starts. If capture fails, check the guest manager terminal and ADB. Do not open ADB, Cuttlefish management ports or the regular localhost port 9443 to HAMNET. Do not change the Internet connection used by QSO One.
 
 ## Stop or roll back
 

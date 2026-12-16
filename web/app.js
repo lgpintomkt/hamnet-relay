@@ -1,6 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s),
   video = $("video"),
+  frames = $("#frames"),
   audio = $("audio");
 const tunnel = location.protocol === "http:" &&
   !["localhost", "127.0.0.1"].includes(location.hostname);
@@ -66,6 +67,9 @@ function mute(s) {
 function stop(s, msg = "") {
   if (!s || !valid(s)) return;
   current = null;
+  frames.hidden = true;
+  frames.width = 0;
+  $("#play").hidden = true;
   $("#approval").hidden = true;
   clearTimeout(s.timeout);
   clearTimeout(s.lost);
@@ -110,6 +114,40 @@ $("#sound").onclick = async () => {
 audio.onplay = audio.onpause = soundState;
 $("#volume").oninput = () => (audio.volume = Number($("#volume").value));
 $("#volume").oninput();
+async function drawScreen(s, blob) {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    if (!valid(s)) return;
+    if (frames.width !== bitmap.width || frames.height !== bitmap.height) {
+      frames.width = bitmap.width;
+      frames.height = bitmap.height;
+    }
+    frames.getContext("2d").drawImage(bitmap, 0, 0);
+    if (!s.active) {
+      clearTimeout(s.timeout);
+      s.active = true;
+      video.hidden = true;
+      frames.hidden = false;
+      document.body.classList.add("connected");
+      $("#live").hidden = false;
+    }
+    send(s, { type: "frame" });
+  } finally {
+    bitmap.close();
+  }
+}
+
+frames.onclick = (event) => {
+  const s = current;
+  if (!s?.frames || !s.active) return;
+  const r = frames.getBoundingClientRect();
+  const scale = Math.min(r.width / frames.width, r.height / frames.height);
+  const x = (event.clientX - r.left - r.width / 2) / (scale * frames.width) + 0.5;
+  const y = (event.clientY - r.top - r.height / 2) / (scale * frames.height) + 0.5;
+  if (x >= 0 && x < 1 && y >= 0 && y < 1)
+    send(s, { type: "pointer", action: "tap", u: Math.floor(x * 65536), v: Math.floor(y * 65536) });
+};
+
 function startSignal(s) {
   const ws = (s.ws = new WebSocket(
     (location.protocol === "https:" ? "wss://" : "ws://") +
@@ -123,7 +161,17 @@ function startSignal(s) {
     queue = queue
       .then(async () => {
         if (!valid(s)) return;
+        if (s.frames && typeof e.data !== "string") {
+          await drawScreen(s, e.data);
+          return;
+        }
         const m = JSON.parse(e.data);
+        if (m.display === "png" && tunnel) {
+          s.frames = true;
+          send(s, { type: "frame" });
+        }
+        if (m.unchanged && s.frames) send(s, { type: "frame" });
+        if (m.pointerOK === false) notice("Tap failed. Try again.");
         if (m.error) throw Error(m.error);
         if (m.approval) {
           $("#code").textContent = m.approval;
@@ -170,6 +218,23 @@ $("#full").onclick = async () => {
     notice("Full screen is unavailable in this browser.");
   }
 };
+async function playVideo(s) {
+  const stream = video.srcObject;
+  try {
+    await video.play();
+  } catch (error) {
+    if (!valid(s) || stream !== video.srcObject || s.playing) return;
+    if (error.name === "NotAllowedError" || error.name === "AbortError") {
+      $("#play").hidden = false;
+      progress(s, "Select Start video to continue", 85);
+    } else {
+      stop(s, "Video playback failed (" + error.name + ").");
+    }
+  }
+}
+$("#play").onclick = () => {
+  if (current?.video) playVideo(current);
+};
 function peer(s) {
   const pc = (s.pc = new RTCPeerConnection({ iceServers: [] }));
   progress(s, "Connecting audio and video", 75);
@@ -206,20 +271,19 @@ function peer(s) {
       audio.muted = false;
       audio.play().catch(soundState);
     } else if (!s.video || streams[0]?.id === "display_0") {
+      if (s.video === track) return;
+      s.playing = false;
       s.video = track;
       s.label = streams[0]?.id?.startsWith("display_")
         ? streams[0].id
         : "display_0";
       video.onplaying = () => {
+        $("#play").hidden = true;
         s.playing = true;
         reveal(s);
       };
       video.srcObject = new MediaStream([track]);
-      video
-        .play()
-        .catch(() =>
-          stop(s, "Video playback failed. Check browser permissions."),
-        );
+      playVideo(s);
     }
   };
   send(s, { type: "request-offer", ice_servers: [] });
@@ -392,7 +456,8 @@ if (tunnel) {
   $("#talk").hidden = true;
   $("#intro").textContent = "The station owner must approve each session.";
   $("#connect").firstChild.textContent = "Request session ";
-  $("#warning").hidden = false;
+  $("#sound").hidden = true;
+  $("#volume").hidden = true;
   $("#badge").textContent = "WebDV · Checking station";
   fetch("/health", { cache: "no-store" })
     .then((response) => response.json())
@@ -400,7 +465,7 @@ if (tunnel) {
       if (!state.approval_required) throw Error();
       $("#badge").textContent = state.busy
         ? "WebDV · Station busy"
-        : state.guest_socket ? "WebDV · HTTP online" : "WebDV · Check guest manager";
+        : state.guest_socket ? "WebDV · Online" : "WebDV · Unavailable";
     })
     .catch(() => { $("#badge").textContent = "WebDV · Health check failed"; });
 } else {

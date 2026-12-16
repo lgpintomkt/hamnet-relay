@@ -250,7 +250,8 @@ class TestTunnel(AioHTTPTestCase):
             start.assert_not_awaited()
 
     async def test_approval_is_single_use(self):
-        async def mock_guest(ws):
+        async def mock_guest(ws, *, remote):
+            self.assertTrue(remote)
             await ws.send_json({"ready": True})
             await ws.receive()
 
@@ -303,3 +304,38 @@ class TestTunnel(AioHTTPTestCase):
                 "/session", headers=headers, origin="http://" + host
             ) as ws:
                 self.assertIn("approval", await ws.receive_json())
+
+    async def test_remote_display_uses_only_approved_socket(self):
+        reader = asyncio.StreamReader()
+        writer = MagicMock(spec=asyncio.StreamWriter)
+        reader.feed_data(b"READY\n")
+        frame = (station.ROOT / "192.png").read_bytes()
+        with (
+            patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)),
+            patch.object(android, "prepare"),
+            patch.object(android, "screen_png", return_value=frame) as capture,
+            patch.object(station, "signal_loop") as webrtc,
+            patch.object(station.GuestTouch, "perform", return_value=True) as tap,
+            patch.object(station, "HAMNET_HOST", "cr7cke-2.wg.hamnet.cloud"),
+        ):
+            host = station.HAMNET_HOST
+            async with self.client.ws_connect(
+                "/session", headers=dict(self.headers, Host=host), origin="http://" + host
+            ) as ws:
+                code = (await ws.receive_json())["approval"]
+                capture.assert_not_awaited()
+                station.approve(code)
+                self.assertIn("fresh", (await ws.receive_json())["stage"])
+                self.assertIn("display", (await ws.receive_json())["stage"])
+                self.assertEqual((await ws.receive_json())["display"], "png")
+                await ws.send_json({"type": "frame"})
+                self.assertEqual(await ws.receive_bytes(), frame)
+                await ws.send_json({"type": "pointer", "action": "tap", "u": 3, "v": 4})
+                self.assertTrue((await ws.receive_json())["pointerOK"])
+                tap.assert_awaited_once()
+                await ws.send_json({"type": "frame"})
+                self.assertTrue((await ws.receive_json())["unchanged"])
+                await ws.send_json({"type": "stop"})
+                await ws.receive()
+            writer.close.assert_called_once()
+            webrtc.assert_not_awaited()
