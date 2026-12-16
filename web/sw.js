@@ -6,7 +6,7 @@ const shell = [
     "/192.png",
     "/512.png",
   ],
-  version = "relay-static-2";
+  version = "relay-static-3";
 self.oninstall = (e) =>
   e.waitUntil(caches.open(version).then((cache) => cache.addAll(shell)));
 self.onactivate = (e) =>

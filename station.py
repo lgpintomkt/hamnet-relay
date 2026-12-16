@@ -1,9 +1,12 @@
 """One backend per dedicated Cuttlefish device. Only normalized signaling crosses the API."""
 
 import asyncio as a
+import ipaddress
 import logging
 import os
 import re
+import secrets
+import sys
 from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
@@ -21,6 +24,14 @@ if EXTERNAL:
             "PUBLIC_ORIGIN must be an HTTPS origin without a trailing slash"
         )
     ORIGINS.add(EXTERNAL)
+HAMNET = os.getenv("HAMNET_ORIGIN", "")
+if HAMNET:
+    if (not re.fullmatch(r"http://[0-9.]+", HAMNET)
+            or ipaddress.ip_address(HAMNET[7:]) not in ipaddress.ip_network("44.128.0.0/10")):
+        raise SystemExit("HAMNET_ORIGIN must be an HTTP HAMNET IPv4 origin on port 80")
+APPROVALS = Path("/run/relay/owned")
+GUEST_SOCKET = Path("/run/hamnet-relay/guest.sock")
+APPROVAL_SECONDS = 120
 CVD = "https://127.0.0.1:1443"
 busy = a.Lock()
 
@@ -220,7 +231,7 @@ async def signal_loop(ws):
 async def fresh_session(ws):
     await ws.send_json({"stage": "Starting a fresh Android device"})
     try:
-        reader, writer = await a.open_unix_connection("/run/hamnet-relay/guest.sock")
+        reader, writer = await a.open_unix_connection(str(GUEST_SOCKET))
     except OSError as exc:
         raise Problem("Fresh Android is unavailable. Check the guest manager.") from exc
 
@@ -251,9 +262,66 @@ async def fresh_session(ws):
         await writer.wait_closed()
 
 
+def via_tunnel(req):
+    return req.headers.get("X-Relay-Port") == "8081"
+
+
+def approve(code):
+    if not re.fullmatch(r"[0-9]{10}", code):
+        raise SystemExit("Expected the ten digits shown in the browser")
+    try:
+        (APPROVALS / ("pending-" + code)).rename(APPROVALS / ("approved-" + code))
+    except FileNotFoundError:
+        raise SystemExit("Unknown or expired request") from None
+
+
+async def authorize(ws):
+    # Approval belongs to this socket. No HTTP endpoint can grant it.
+    if len(list(APPROVALS.glob("pending-*"))) >= 8:
+        raise Problem("Too many pending requests. Try again later.")
+    code = f"{secrets.randbelow(10**10):010d}"
+    pending = APPROVALS / ("pending-" + code)
+    approved = APPROVALS / ("approved-" + code)
+    if approved.exists():
+        raise Problem("Please reconnect for a new code.")
+    pending.touch(exist_ok=False)
+    try:
+        await ws.send_json({"approval": code, "expires": APPROVAL_SECONDS})
+        async with a.timeout(APPROVAL_SECONDS):
+            while not approved.exists():
+                await a.sleep(0.5)
+    except TimeoutError:
+        raise Problem("Approval expired. Request a new session.") from None
+    finally:
+        pending.unlink(missing_ok=True)
+        approved.unlink(missing_ok=True)
+
+
+async def remote_session(ws):
+    # Read pongs and disconnects while waiting. A pending visitor cannot
+    # reserve the station or send input before the local owner approves.
+    waiting = a.create_task(authorize(ws))
+    browser = a.create_task(ws.receive())
+    try:
+        await a.wait((waiting, browser), return_when=a.FIRST_COMPLETED)
+    finally:
+        waiting.cancel()
+        browser.cancel()
+        await a.gather(waiting, browser, return_exceptions=True)
+    if not browser.cancelled():
+        return
+    waiting.result()
+    if busy.locked():
+        raise Problem("Station in use. Try again later.")
+    async with busy:
+        await fresh_session(ws)
+
+
 async def station(request):
     origin = request.headers.get("Origin", "")
-    if origin not in ORIGINS or origin.split("://")[-1] != request.host:
+    remote = via_tunnel(request)
+    allowed = {HAMNET} if remote else ORIGINS
+    if origin not in allowed or origin.split("://")[-1] != request.host:
         raise web.HTTPForbidden()
     ws = web.WebSocketResponse(heartbeat=50, max_msg_size=131072, compress=False)
     if busy.locked():
@@ -263,31 +331,39 @@ async def station(request):
         )
         await ws.close()
         return ws
-    async with busy:
-        await ws.prepare(request)
-        try:
-            await fresh_session(ws)
-        except Exception as exc:
-            logging.warning("Session ended (%s)", type(exc).__name__)
-            if isinstance(exc, Problem):
-                msg = str(exc)
-            elif isinstance(exc, TimeoutError):
-                msg = "The station took too long to respond. Check Android and retry."
-            else:
-                msg = "Cannot reach the Android stream. Check Cuttlefish and the device ID."
-            if not ws.closed:
-                try:
-                    await ws.send_json({"error": msg})
-                except ConnectionError:
-                    pass
-        finally:
-            await ws.close()
+    await ws.prepare(request)
+    try:
+        if remote:
+            await remote_session(ws)
+        elif busy.locked():
+            raise Problem("Station in use. Try again later.")
+        else:
+            async with busy:
+                await fresh_session(ws)
+    except Exception as exc:
+        logging.warning("Session ended (%s)", type(exc).__name__)
+        if isinstance(exc, Problem):
+            msg = str(exc)
+        elif isinstance(exc, TimeoutError):
+            msg = "The station took too long to respond. Check Android and retry."
+        else:
+            msg = "Cannot reach the Android stream. Check Cuttlefish and the device ID."
+        if not ws.closed:
+            try:
+                await ws.send_json({"error": msg})
+            except ConnectionError:
+                pass
+    finally:
+        await ws.close()
     return ws
 
 
 @web.middleware
 async def protect(req, handler):
-    if req.host not in {o.split("://")[-1] for o in ORIGINS}:
+    if via_tunnel(req):
+        if not HAMNET or req.host != HAMNET[7:]:
+            raise web.HTTPForbidden()
+    elif req.host not in {o.split("://")[-1] for o in ORIGINS}:
         raise web.HTTPForbidden()
     response = await handler(req)
     if not response.prepared:
@@ -315,19 +391,34 @@ async def status(req):
     return web.json_response({"busy": busy.locked()})
 
 
+async def health(req):
+    # Opening the lease socket would itself start a guest.
+    return web.json_response({"http": "ok", "busy": busy.locked(),
+                              "guest_socket": GUEST_SOCKET.is_socket(),
+                              "approval_required": via_tunnel(req)})
+
+
 def build():
     if not re.fullmatch(r"[A-Za-z0-9_-]+", DEVICE):
         raise ValueError("Invalid CVD_ID")
     app = web.Application(middlewares=[protect])
     app.router.add_get("/", index)
     app.router.add_get("/status", status)
+    app.router.add_get("/health", health)
     app.router.add_get("/session", station)
     app.router.add_static("/", ROOT)
     return app
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "approve":
+        approve(sys.argv[2])
+        print("Approved one WebDV request")
+        sys.exit(0)
     os.umask(0o007)
+    for pattern in ("pending-*", "approved-*"):
+        for stale in APPROVALS.glob(pattern):
+            stale.unlink(missing_ok=True)
     web.run_app(
         build(),
         path="/run/relay/owned/app.sock",

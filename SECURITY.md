@@ -9,3 +9,5 @@ Removal discards local guest changes. It does not revoke server-side sessions, s
 Use a separate Android guest for experiments. Avoid personal accounts on the same guest. Microphone access in the PWA is opt-in. WebRTC media flows directly between the browser and the guest, independently of the HTTP reverse proxy.
 
 Please keep credentials, WireGuard profiles, raw signaling data, guest screenshots and private station information out of public issues. Report sensitive problems privately to the repository owner.
+
+The optional [HAMNET HTTP test profile](docs/hamnet-http.md) uses a separate loopback listener on 18080. Never forward the normal localhost listener to the tunnel. A local approval is required for each remote guest and expires after two minutes. This limits unattended access but plain HTTP still allows interception and tampering. Keep tests supervised and free of credentials. Do not use this profile for unattended public operation.
