@@ -1,6 +1,7 @@
 services:
   backend:
     environment:
+      HAMNET_HOST: "${HAMNET_HOST:-}"
       HAMNET_ORIGIN: "${HAMNET_ORIGIN:?Set the HAMNET HTTP origin}"
   browser:
     ports:

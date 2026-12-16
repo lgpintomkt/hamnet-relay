@@ -11,6 +11,11 @@ if [[ ${1:-} == hamnet ]]; then
     python3 -c 'import ipaddress as ip, sys
 if ip.ip_address(sys.argv[1]) not in ip.ip_network("44.128.0.0/10"):
     sys.exit("Expected a HAMNET address in 44.128.0.0/10")' "$ip"
+    export HAMNET_HOST="${3:-}"
+    if [[ -n $HAMNET_HOST && ! $HAMNET_HOST =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.wg\.hamnet\.cloud$ ]]; then
+        echo "Supply only the assigned hostname, e.g. cr7cke-2.wg.hamnet.cloud" >&2
+        exit 1
+    fi
     export HAMNET_ORIGIN="http://$ip"
     export COMPOSE_FILE="$COMPOSE_FILE:deploy/hamnet.yaml"
     set -- start
@@ -38,5 +43,5 @@ case "${1:-}" in
     python3 guest_manager.py --cleanup
     docker compose down
     ;;
-  *) echo "Use sudo bash wsl.sh build, start, hamnet IP, approve CODE or stop" >&2; exit 2 ;;
+  *) echo "Use sudo bash wsl.sh build, start, hamnet IP [hostname], approve CODE or stop" >&2; exit 2 ;;
 esac
