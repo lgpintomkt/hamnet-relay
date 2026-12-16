@@ -5,29 +5,12 @@ const $ = (s) => document.querySelector(s),
   audio = $("audio");
 const tunnel = location.protocol === "http:" &&
   !["localhost", "127.0.0.1"].includes(location.hostname);
-let current, toastTimer, installPrompt;
+let current, toastTimer;
 function clock() {
   $("time").textContent = new Date().toISOString().slice(11, 19) + " UTC";
 }
 clock();
 setInterval(clock, 1000);
-const installButtons = document.querySelectorAll(".install");
-function showInstall(enabled) {
-  for (const b of installButtons) b.hidden = !enabled;
-}
-window.addEventListener("beforeinstallprompt", (e) => {
-  e.preventDefault();
-  installPrompt = e;
-  showInstall(true);
-});
-for (const b of installButtons)
-  b.onclick = async () => {
-    if (installPrompt) {
-      await installPrompt.prompt();
-      showInstall(false);
-    }
-  };
-window.addEventListener("appinstalled", () => showInstall(false));
 if ("serviceWorker" in navigator)
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 function valid(s) {

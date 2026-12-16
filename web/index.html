@@ -8,6 +8,7 @@
     />
     <meta name="theme-color" content="#090f17" />
     <link rel="icon" href="/192.png" />
+    <link rel="apple-touch-icon" href="/192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/style.css" />
     <title>Relay • HAMNET</title>
@@ -41,7 +42,7 @@
         <img src="/192.png" alt="" />Relay <span>HAMNET</span>
       </div>
       <div class="tools">
-        <button class="install" hidden>Install app</button>
+        <button class="install" hidden>Add app</button>
       </div>
     </header>
     <main id="lobby">
@@ -145,7 +146,7 @@
     <section id="live" hidden>
       <div class="livehead">
         <strong><i></i> QSO One</strong
-        ><button class="install" hidden>Install app</button
+        ><button class="install" hidden>Add app</button
         ><button id="end">
           <svg><use href="#power" /></svg>Disconnect
         </button>
@@ -186,6 +187,22 @@
       </div>
       <div id="toast" role="status" hidden></div>
     </section>
+    <dialog id="add-app" aria-labelledby="add-title">
+      <div class="dialogtitle">
+        <img src="/192.png" alt="" width="42" height="42" />
+        <button id="close-add" aria-label="Close" autofocus>×</button>
+      </div>
+      <h2 id="add-title">Add HAMNET Relay</h2>
+      <div id="add-host"></div>
+      <h3 id="add-method"></h3>
+      <p id="add-steps"></p>
+      <div id="desktop-link" hidden>
+        <a id="download-link" class="primary" download="HAMNET Relay.url">Save desktop shortcut</a>
+        <p>Save the file to your desktop. It opens in your default browser.</p>
+      </div>
+      <p id="add-tip"></p>
+    </dialog>
+    <script src="/install.js" defer></script>
     <script src="/app.js" defer></script>
   </body>
 </html>
