@@ -2,6 +2,8 @@
 const $ = (s) => document.querySelector(s),
   video = $("video"),
   audio = $("audio");
+const tunnel = location.protocol === "http:" &&
+  !["localhost", "127.0.0.1"].includes(location.hostname);
 let current, toastTimer, installPrompt;
 function clock() {
   $("time").textContent = new Date().toISOString().slice(11, 19) + " UTC";
@@ -64,6 +66,7 @@ function mute(s) {
 function stop(s, msg = "") {
   if (!s || !valid(s)) return;
   current = null;
+  $("#approval").hidden = true;
   clearTimeout(s.timeout);
   clearTimeout(s.lost);
   clearTimeout(s.micTimer);
@@ -122,7 +125,15 @@ function startSignal(s) {
         if (!valid(s)) return;
         const m = JSON.parse(e.data);
         if (m.error) throw Error(m.error);
-        if (m.stage) progress(s, m.stage, Math.min(70, s.progress + 12));
+        if (m.approval) {
+          $("#code").textContent = m.approval;
+          $("#approval").hidden = false;
+          progress(s, "Waiting for station approval", 15);
+        }
+        if (m.stage) {
+          $("#approval").hidden = true;
+          progress(s, m.stage, Math.min(70, s.progress + 12));
+        }
         if (m.ready) peer(s);
         if (m.signal) await signal(s, m.signal);
       })
@@ -140,7 +151,7 @@ function connect() {
   s.timeout = setTimeout(
     () =>
       stop(s, "Timed out waiting for Android video. Check Cuttlefish and ADB."),
-    335000,
+    tunnel ? 455000 : 335000,
   );
   try {
     startSignal(s);
@@ -373,6 +384,25 @@ video.onkeydown = video.onkeyup = (e) => {
 };
 video.onblur = () => releaseKeys(current);
 window.addEventListener("pageshow", (e) => {
-  if (e.persisted && !current) connect();
+  if (!tunnel && e.persisted && !current) connect();
 });
-connect();
+if (tunnel) {
+  $("#loading").hidden = true;
+  $("#idle").hidden = false;
+  $("#talk").hidden = true;
+  $("#intro").textContent = "The station owner must approve each session.";
+  $("#connect").firstChild.textContent = "Request session ";
+  $("#warning").hidden = false;
+  $("#badge").textContent = "WebDV · Checking station";
+  fetch("/health", { cache: "no-store" })
+    .then((response) => response.json())
+    .then((state) => {
+      if (!state.approval_required) throw Error();
+      $("#badge").textContent = state.busy
+        ? "WebDV · Station busy"
+        : state.guest_socket ? "WebDV · HTTP online" : "WebDV · Check guest manager";
+    })
+    .catch(() => { $("#badge").textContent = "WebDV · Health check failed"; });
+} else {
+  connect();
+}

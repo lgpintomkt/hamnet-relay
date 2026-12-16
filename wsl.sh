@@ -6,6 +6,15 @@ export COMPOSE_FILE=compose.yaml:deploy/wsl/media.yaml
 export CVD_ID=cvd_1-1-1
 if [[ -n ${SUDO_USER:-} ]]; then operator_home=$(getent passwd "$SUDO_USER" | cut -d: -f6); fi
 export RELAY_APK="${RELAY_APK:-${operator_home:-$HOME}/hamnet-relay/apk/qsoone.apk}"
+if [[ ${1:-} == hamnet ]]; then
+    ip=${2:?Supply the dedicated HAMNET IPv4 address}
+    python3 -c 'import ipaddress as ip, sys
+if ip.ip_address(sys.argv[1]) not in ip.ip_network("44.128.0.0/10"):
+    sys.exit("Expected a HAMNET address in 44.128.0.0/10")' "$ip"
+    export HAMNET_ORIGIN="http://$ip"
+    export COMPOSE_FILE="$COMPOSE_FILE:deploy/hamnet.yaml"
+    set -- start
+fi
 case "${1:-}" in
   build)
     docker image inspect hamnet-cuttlefish:local >/dev/null
@@ -22,9 +31,12 @@ case "${1:-}" in
     fi
     exec bash start.sh
     ;;
+  approve)
+    exec docker compose exec -T backend python station.py approve "${2:?Supply the browser code}"
+    ;;
   stop)
     python3 guest_manager.py --cleanup
     docker compose down
     ;;
-  *) echo "Use sudo bash wsl.sh build, start or stop" >&2; exit 2 ;;
+  *) echo "Use sudo bash wsl.sh build, start, hamnet IP, approve CODE or stop" >&2; exit 2 ;;
 esac

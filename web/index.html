@@ -132,8 +132,14 @@
       <div id="loading">
         <div class="meter"><div></div></div>
         <p id="phase" role="status">Connecting to the station…</p>
+        <div id="approval" hidden>
+          <strong id="code" aria-live="polite"></strong>
+          <p>Confirm this code with the station owner within two minutes.</p>
+        </div>
         <button id="cancel">Cancel</button>
       </div>
+      <p id="warning" hidden>HTTP test only. Do not enter credentials.
+        Microphone unavailable. Audio and video need a separate WebRTC route.</p>
       <p role="alert" id="error"></p>
     </main>
     <footer><span id="foot">Relay • Station access</span><time></time></footer>

@@ -38,3 +38,5 @@ sudo bash wsl.sh stop
 ## Network limits
 
 This profile binds the original media port range (15550–15558 TCP and UDP) on loopback. Windows forwarding and browser ICE connectivity must be tested separately. The original Cuttlefish UI and ADB ports are not published. If services cannot start, check port conflicts and the original container's capabilities. The [station guide](station.md) covers authenticated remote access. The generic systemd example does not set the WSL profile's environment. Keep the station private until you configure HTTPS, client authentication, WireGuard routing and media reachability.
+
+For a dedicated HTTP tunnel and supervised test sessions, follow the [HAMNET HTTP guide](hamnet-http.md).
