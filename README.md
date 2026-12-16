@@ -81,6 +81,21 @@ The Python service checks the guest and coordinates one active session. The brow
 
 Run the test suite inside the running backend with `sudo docker compose exec backend python -m unittest -v`. The tests cover access checks, session exclusivity, onboarding, navigation, touch mapping and the ADB wire protocol. They use simulated peers. Verify audio, video and input with a real guest separately.
 
+## Maintainer and contact
+
+The HAMNET Relay is developed and maintained by **Luís Pinto (CR7CKE)**.
+
+| Contact | Details |
+| --- | --- |
+| Name | Luís Pinto |
+| Callsign | CR7CKE |
+| Winlink Email | cr7cke@winlink.org |
+| DMR ID | `2680920` |
+| Personal HAMNET VoIP extension | `237370235232` | 
+| Personal HOIP extension | `400785` |
+
+For technical questions, feedback, interoperability testing or assistance with deploying an independent bridge, contact the maintainer via HAMNET VoIP, HOIP, Winlink or open an issue in this repository.
+
 ## License
 
 HAMNET Relay is an independent project licensed under [AGPL-3.0-only](LICENSE). QSO One is proprietary and distributed separately. This repository includes no APK, Android image, VPN profile or account credentials.
