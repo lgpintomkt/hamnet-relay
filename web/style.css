@@ -260,7 +260,8 @@ p {
   justify-content: center;
   overflow: hidden;
 }
-video {
+video,
+#frames {
   display: block;
   height: 100%;
   width: 100%;
@@ -405,9 +406,4 @@ video {
   letter-spacing: 3px;
   color: var(--mint);
   margin-bottom: 10px;
-}
-#warning {
-  font-size: 13px;
-  margin: 18px auto 0;
-  max-width: 39ch;
 }

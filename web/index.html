@@ -136,10 +136,9 @@
           <strong id="code" aria-live="polite"></strong>
           <p>Confirm this code with the station owner within two minutes.</p>
         </div>
+        <button id="play" hidden>Start video</button>
         <button id="cancel">Cancel</button>
       </div>
-      <p id="warning" hidden>HTTP test only. Do not enter credentials.
-        Microphone unavailable. Audio and video need a separate WebRTC route.</p>
       <p role="alert" id="error"></p>
     </main>
     <footer><span id="foot">Relay • Station access</span><time></time></footer>
@@ -152,6 +151,7 @@
         </button>
       </div>
       <div id="screen">
+        <canvas id="frames" aria-label="QSO One Android display" hidden></canvas>
         <video
           tabindex="0"
           aria-label="QSO One Android display"

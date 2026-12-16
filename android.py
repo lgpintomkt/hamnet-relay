@@ -13,11 +13,11 @@ PKG = "com.qsoone.qso_one"
 SERIAL = "127.0.0.1:6520"
 
 
-async def shell(cmd, seconds=12):
+async def _adb(service, seconds):
     async with a.timeout(seconds):
         reader, writer = await a.open_connection("127.0.0.1", 5037)
         try:
-            for request in (f"host:transport:{SERIAL}", "shell:" + cmd):
+            for request in (f"host:transport:{SERIAL}", service):
                 b = request.encode()
                 writer.write(f"{len(b):04x}".encode() + b)
                 await writer.drain()
@@ -25,10 +25,26 @@ async def shell(cmd, seconds=12):
                     raise Problem(
                         "ADB cannot reach Android. Check adb devices inside relay-android."
                     )
-            data = await reader.read()
-            return data.decode("utf8", "replace").strip()
+            data = bytearray()
+            while chunk := await reader.read(65536):
+                data.extend(chunk)
+                if len(data) > 8 * 1024 * 1024:
+                    raise Problem("Android response exceeded the size limit.")
+            return bytes(data)
         finally:
             writer.close()
+
+
+async def shell(cmd, seconds=12):
+    return (await _adb("shell:" + cmd, seconds)).decode("utf8", "replace").strip()
+
+
+async def screen_png():
+    # ADB exec-out returns binary data without terminal newline conversion.
+    data = await _adb("exec:screencap -p", 12)
+    if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
+        raise Problem("Could not capture the Android display. Check ADB screencap.")
+    return data
 
 
 def next_step(xml):

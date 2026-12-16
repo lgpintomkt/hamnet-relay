@@ -1,6 +1,7 @@
 """One backend per dedicated Cuttlefish device. Only normalized signaling crosses the API."""
 
 import asyncio as a
+import hashlib
 import ipaddress
 import logging
 import os
@@ -242,7 +243,46 @@ async def signal_loop(ws):
             await touch.release()
 
 
-async def fresh_session(ws):
+async def screen_loop(ws):
+    """Use only the approved WebSocket for remote display and fixed tap commands."""
+    async def notify(text):
+        await ws.send_json({"stage": text})
+
+    await a.wait_for(android.prepare(notify), 60)
+    await notify("Loading Android display")
+    await ws.send_json({"display": "png"})
+    touch = GuestTouch()
+    previous = None
+    clock = a.get_running_loop()
+    earliest = 0
+    while True:
+        message = await ws.receive(timeout=45)
+        if message.type != WSMsgType.TEXT:
+            return
+        data = message.json()
+        kind = data.get("type")
+        if kind == "stop":
+            return
+        if kind == "frame":
+            # Never queue a stream of screenshots for a slow RF client.
+            await a.sleep(max(0, earliest - clock.time()))
+            earliest = clock.time() + 1
+            frame = await android.screen_png()
+            digest = hashlib.sha256(frame).digest()
+            if digest == previous:
+                await ws.send_json({"unchanged": True})
+            else:
+                await ws.send_bytes(frame)
+                previous = digest
+        elif kind == "pointer" and data.get("action") == "tap":
+            await ws.send_json({"pointerOK": await touch.perform(data)})
+        elif kind == "back":
+            await android.shell("input keyevent KEYCODE_BACK")
+        else:
+            raise Problem("Unsupported display command. Reload the page.")
+
+
+async def fresh_session(ws, *, remote=False):
     await ws.send_json({"stage": "Starting a fresh Android device"})
     try:
         reader, writer = await a.open_unix_connection(str(GUEST_SOCKET))
@@ -270,7 +310,8 @@ async def fresh_session(ws):
             startup.cancel()
             await a.gather(browser, startup, return_exceptions=True)
         if browser.cancelled() and startup.result():
-            await race(signal_loop(ws), monitor())
+            display = screen_loop if remote else signal_loop
+            await race(display(ws), monitor())
     finally:
         writer.close()
         await writer.wait_closed()
@@ -328,7 +369,7 @@ async def remote_session(ws):
     if busy.locked():
         raise Problem("Station in use. Try again later.")
     async with busy:
-        await fresh_session(ws)
+        await fresh_session(ws, remote=True)
 
 
 async def station(request):
