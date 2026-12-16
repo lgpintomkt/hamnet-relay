@@ -29,6 +29,20 @@ if HAMNET:
     if (not re.fullmatch(r"http://[0-9.]+", HAMNET)
             or ipaddress.ip_address(HAMNET[7:]) not in ipaddress.ip_network("44.128.0.0/10")):
         raise SystemExit("HAMNET_ORIGIN must be an HTTP HAMNET IPv4 origin on port 80")
+HAMNET_HOST = os.getenv("HAMNET_HOST", "").lower()
+if HAMNET_HOST and (not HAMNET or not re.fullmatch(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.wg\.hamnet\.cloud", HAMNET_HOST
+)):
+    raise SystemExit("Expected a single assigned hostname under wg.hamnet.cloud")
+
+
+def tunnel_origins():
+    origins = {HAMNET} if HAMNET else set()
+    if HAMNET and HAMNET_HOST:
+        origins.add("http://" + HAMNET_HOST)
+    return origins
+
+
 APPROVALS = Path("/run/relay/owned")
 GUEST_SOCKET = Path("/run/hamnet-relay/guest.sock")
 APPROVAL_SECONDS = 120
@@ -320,7 +334,7 @@ async def remote_session(ws):
 async def station(request):
     origin = request.headers.get("Origin", "")
     remote = via_tunnel(request)
-    allowed = {HAMNET} if remote else ORIGINS
+    allowed = tunnel_origins() if remote else ORIGINS
     if origin not in allowed or origin.split("://")[-1] != request.host:
         raise web.HTTPForbidden()
     ws = web.WebSocketResponse(heartbeat=50, max_msg_size=131072, compress=False)
@@ -361,7 +375,7 @@ async def station(request):
 @web.middleware
 async def protect(req, handler):
     if via_tunnel(req):
-        if not HAMNET or req.host != HAMNET[7:]:
+        if "http://" + req.host not in tunnel_origins():
             raise web.HTTPForbidden()
     elif req.host not in {o.split("://")[-1] for o in ORIGINS}:
         raise web.HTTPForbidden()

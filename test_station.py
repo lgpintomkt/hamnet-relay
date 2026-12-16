@@ -286,3 +286,20 @@ class TestTunnel(AioHTTPTestCase):
                 self.assertIn("expired", (await ws.receive_json())["error"])
             self.assertFalse(list(station.APPROVALS.iterdir()))
             start.assert_not_awaited()
+
+    async def test_exact_hostname_and_matching_origin(self):
+        host = "cr7cke-2.wg.hamnet.cloud"
+        headers = dict(self.headers, Host=host)
+        with patch.object(station, "HAMNET_HOST", host):
+            for name in (self.host, host):
+                response = await self.client.get("/health", headers=dict(headers, Host=name))
+                self.assertTrue((await response.json())["approval_required"])
+            for name in ("other.wg.hamnet.cloud", host + ".example"):
+                r = await self.client.get("/", headers=dict(headers, Host=name))
+                self.assertEqual(r.status, 403)
+            with self.assertRaises(WSServerHandshakeError):
+                await self.client.ws_connect("/session", headers=headers, origin=self.origin)
+            async with self.client.ws_connect(
+                "/session", headers=headers, origin="http://" + host
+            ) as ws:
+                self.assertIn("approval", await ws.receive_json())
