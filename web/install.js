@@ -10,7 +10,6 @@
   function update() {
     for (const button of buttons) {
       button.hidden = installed || standalone.matches || navigator.standalone === true;
-      button.textContent = promptEvent ? "Install app" : "Add app";
     }
   }
 

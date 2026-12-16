@@ -4,7 +4,10 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 
 function setup(userAgent, standalone = false) {
-  const events = {}, buttons = [{}, {}], ids = {};
+  const events = {}, ids = {};
+  const html = fs.readFileSync("web/index.html", "utf8");
+  const buttons = Array.from(html.matchAll(/<button class="install" hidden>([^<]+)/g),
+    match => ({ textContent: match[1] }));
   const dialog = ids["add-app"] = {
     addEventListener(type, cb) { events[type] = cb; },
     showModal() { this.open = true; },
@@ -31,8 +34,10 @@ function setup(userAgent, standalone = false) {
 
 test("Windows Firefox offers taskbar pinning and a clean station shortcut", async () => {
   const { buttons, dialog, id, blobs } = setup("Windows NT 10.0 Firefox/145");
+  assert.equal(buttons.length, 2);
   for (const button of buttons) {
     assert.equal(button.hidden, false);
+    assert.equal(button.textContent, "Install app");
     await button.onclick();
     assert.equal(dialog.open, true);
     assert.match(id("add-method").textContent, /Firefox/);
