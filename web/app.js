@@ -53,6 +53,10 @@ function mute(s) {
 function stop(s, msg = "") {
   if (!s || !valid(s)) return;
   current = null;
+  clearTimeout(s.typingTimer);
+  s.typing = "";
+  softKeys.value = "";
+  keyboardButton.hidden = true;
   frames.hidden = true;
   frames.width = 0;
   $("#play").hidden = true;
@@ -118,6 +122,8 @@ async function drawScreen(s, blob) {
       frames.hidden = false;
       document.body.classList.add("connected");
       $("#live").hidden = false;
+      keyboardButton.hidden = false;
+      frames.focus?.({preventScroll: true});
       if (s.noBridge) notice("Station audio bridge offline. Ask the owner to start it and reconnect.");
     }
     send(s, { type: "frame" });
@@ -131,6 +137,8 @@ function framePointer(event, action) {
   if (!s?.frames || !s.active) return;
   if (action === "down" && (!s.voice || s.frameFinger != null)) return;
   if (action === "tap" && s.voice) return;
+  flushTyping(s);
+  frames.focus?.({preventScroll: true});
   const r = frames.getBoundingClientRect();
   const scale = Math.min(r.width / frames.width, r.height / frames.height);
   const x = (event.clientX - r.left - r.width / 2) / (scale * frames.width) + 0.5;
@@ -158,6 +166,80 @@ frames.onpointerup = frames.onpointercancel = frames.onlostpointercapture = e =>
 };
 frames.oncontextmenu = e => e.preventDefault();
 
+// The HAMNET canvas has no WebRTC input channel. Forward only intentional
+// typing on the focused display or the on-demand mobile input.
+const softKeys = $("#soft-keys"), keyboardButton = $("#keyboard-button");
+function flushTyping(s) {
+  if (!s?.typing) return;
+  clearTimeout(s.typingTimer);
+  const text = s.typing;
+  s.typing = "";
+  if (valid(s) && s.active) send(s, {type: "keyboard", text});
+}
+function typeText(text) {
+  const s = current;
+  if (!s?.frames || !s.active || !text) return;
+  if (text.length > 128 || /[^ -~]/.test(text)) {
+    notice("Use the Android keyboard for accented characters. Paste up to 128 printable ASCII characters.");
+    return;
+  }
+  if ((s.typing || "").length + text.length > 128) flushTyping(s);
+  s.typing = (s.typing || "") + text;
+  if (s.typing.length === text.length)
+    s.typingTimer = setTimeout(() => flushTyping(s), 65);
+}
+function sendKey(key) {
+  if (!current?.frames || !current.active) return;
+  flushTyping(current);
+  send(current, {type: "keyboard", key});
+}
+function keyboardEvent(e) {
+  if (!current?.frames || !current.active || e.isComposing || e.key === "Process") return;
+  const altGr = e.getModifierState?.("AltGraph");
+  if ((e.ctrlKey || e.metaKey) && !altGr && e.key.toLowerCase() === "a") {
+    e.preventDefault();
+    return sendKey("SelectAll");
+  }
+  if ((e.ctrlKey || e.metaKey || e.altKey) && !altGr) return;
+  if (["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown",
+       "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    sendKey(e.key === "Tab" && e.shiftKey ? "Previous" : e.key);
+  } else if (e.currentTarget !== softKeys && e.key.length === 1) {
+    e.preventDefault();
+    typeText(e.key);
+  }
+}
+frames.onkeydown = softKeys.onkeydown = keyboardEvent;
+frames.onpaste = softKeys.onpaste = e => {
+  if (!current?.frames || !current.active || !e.clipboardData) return;
+  e.preventDefault();
+  typeText(e.clipboardData.getData("text/plain"));
+};
+frames.onblur = () => flushTyping(current);
+function resetSoftKeys() {
+  // A placeholder keeps mobile Backspace available in an otherwise empty field.
+  softKeys.value = " ";
+  softKeys.setSelectionRange?.(1, 1);
+}
+keyboardButton.onclick = () => {
+  if (!current?.frames || !current.active) return;
+  resetSoftKeys();
+  softKeys.focus();
+};
+softKeys.oninput = e => {
+  if (e.isComposing) return;
+  if (e.inputType === "deleteContentBackward") sendKey("Backspace");
+  else if (e.inputType === "deleteContentForward") sendKey("Delete");
+  else if (e.inputType === "insertLineBreak") sendKey("Enter");
+  else typeText(e.data || softKeys.value.slice(1));
+  resetSoftKeys();
+};
+softKeys.onblur = () => {
+  softKeys.value = "";
+  flushTyping(current);
+};
+
 function startSignal(s) {
   const ws = (s.ws = new WebSocket(
     (location.protocol === "https:" ? "wss://" : "ws://") +
@@ -183,6 +265,7 @@ function startSignal(s) {
           send(s, { type: "frame" });
         }
         if (m.unchanged && s.frames) send(s, { type: "frame" });
+        if (m.keyboardOK === false) notice("Android could not enter that key or text.");
         if (m.pointerOK === false) notice("Tap failed. Try again.");
         if (m.error) throw Error(m.error);
         if (m.approval) {

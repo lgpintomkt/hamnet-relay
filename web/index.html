@@ -158,7 +158,9 @@
         </button>
       </div>
       <div id="screen">
-        <canvas id="frames" aria-label="QSO One Android display" hidden></canvas>
+        <input id="soft-keys" tabindex="-1" aria-label="Type into Android" autocomplete="off"
+          autocorrect="off" autocapitalize="off" spellcheck="false" inputmode="text">
+        <canvas id="frames" tabindex="0" aria-label="QSO One Android display" hidden></canvas>
         <video
           tabindex="0"
           aria-label="QSO One Android display"
@@ -171,6 +173,12 @@
       <div class="dock">
         <button id="back" aria-label="Android back" title="Android back">
           <svg><use href="#back-icon" /></svg>
+        </button>
+        <button id="keyboard-button" hidden aria-label="Show keyboard" title="Show keyboard">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="1" y="5" width="22" height="14" rx="2"/>
+            <path d="M5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8"/>
+          </svg>
         </button>
         <button id="talk" aria-pressed="false">
           <svg><use href="#mic" /></svg><span>Mic off</span>

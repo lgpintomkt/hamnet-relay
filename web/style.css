@@ -503,3 +503,16 @@ video,
 
 main a { color: var(--mint); }
 main meter { width: 90%; height: 24px; }
+
+#soft-keys {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  font-size: 16px;
+}
+@media (max-width: 425px) {
+  .dock { flex-wrap: wrap; }
+  .dock button { padding: 8px; }
+}
