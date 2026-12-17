@@ -1,0 +1,19 @@
+# Include in the host nginx http context. Replace address, name and certificate paths.
+server {
+    listen 192.0.2.10:443 ssl;
+    server_name relay.example.org;
+    ssl_certificate /etc/hamnet-relay/fullchain.pem;
+    ssl_certificate_key /etc/hamnet-relay/privkey.pem;
+    ssl_client_certificate /etc/hamnet-relay/operators-ca.pem;
+    ssl_verify_client on;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    location / {
+        proxy_pass http://127.0.0.1:9443;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 360s;
+        proxy_buffering off;
+    }
+}

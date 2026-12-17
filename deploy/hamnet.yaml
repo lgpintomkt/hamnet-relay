@@ -1,0 +1,14 @@
+services:
+  backend:
+    volumes:
+      - authorizations:/var/lib/relay
+      - ./station.toml:/app/station.toml:ro
+    environment:
+      STATION_CONFIG: /app/station.toml
+      HAMNET_HOST: "${HAMNET_HOST:-}"
+      HAMNET_ORIGIN: "${HAMNET_ORIGIN:?Set the HAMNET HTTP origin}"
+  browser:
+    ports:
+      - "127.0.0.1:18080:8081"
+volumes:
+  authorizations:

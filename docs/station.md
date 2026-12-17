@@ -1,59 +1,68 @@
-# Station setup
+# Run a disposable station
 
-The original test platform was Ubuntu in WSL2 on Windows 11 with working KVM. Run the scripts in the Linux distribution that owns the Android container.
+For an Ubuntu WSL host with hamnet-cuttlefish:local and a separate QSO One APK, follow the [WSL build and test guide](wsl.md) instead of the generic image setup below.
 
-## Verify the guest
+Use a dedicated Linux Docker host with KVM, TUN, Compose v2 and Python 3.11+. Keep the existing relay-android container separate. This configuration replaces the old Relay Compose services when started. Schedule downtime and stop any previous Relay frontend first.
 
-Use the [Cuttlefish setup guide](https://source.android.com/docs/devices/cuttlefish/get-started) for Android prerequisites. Relay expects a containerized station. Check the original client before testing Relay.
+## Prepare a clean image
+
+Supply a trusted local Docker image whose default entrypoint boots exactly one Cuttlefish device and stays running. Use a pristine Android build with QSO One preinstalled and signed out. Never commit an operator's used container as the baseline. Verify the source image and inspect it for accounts, tokens, saved files, snapshots, shared mounts and startup scripts that restore remote backups. The repository does not include Cuttlefish or the proprietary APK.
+
+The image must work with /dev/kvm, /dev/net/tun and NET_ADMIN in the backend network namespace. Its startup must tolerate a previous guest's network configuration and initialize any required TAP interfaces. Use internal loopback for ADB on port 5037, serial 127.0.0.1:6520 and Cuttlefish HTTPS on port 1443. The manager runs /android/bin/adb and cvd fleet inside the container. Configure a stable WebRTC device ID matching CVD_ID. Confirm the image cold boots in under 180 seconds. Missing packages, wrong device IDs and failed boots must be fixed in the baseline.
+
+For local commissioning, from the checkout run the following in the foreground with your actual image and device ID.
 
 ```bash
-sudo docker exec relay-android cvd fleet
-sudo docker exec relay-android /android/bin/adb devices
-sudo docker exec relay-android /android/bin/adb -s 127.0.0.1:6520 shell pm path com.qsoone.qso_one
+sudo ANDROID_IMAGE=station-clean:v1 CVD_ID=cvd_1-1-1 bash start.sh
 ```
 
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| `ANDROID_CONTAINER` | `relay-android` | Existing Docker network namespace |
-| `CVD_ID` | Detected by `start.sh` | WebRTC device ID reported by `cvd fleet` |
-| ADB server | `127.0.0.1:5037` | ADB inside the Android container |
-| ADB serial | `127.0.0.1:6520` | Android device controlled by Relay |
-| Cuttlefish HTTPS | `127.0.0.1:1443` | Internal signaling endpoint |
-| Relay HTTP | `127.0.0.1:9443` | Published on the host loopback interface |
-
-Use a single guest. The selected WebRTC device must correspond to the ADB serial. Changing the ID alone will not change the ADB target. The ADB serial and internal endpoints are fixed in the Python code.
-
-To override the container name or device ID, supply the relevant variables to the script. For example, run `sudo ANDROID_CONTAINER=relay-android CVD_ID=cvd_1-1-1 bash start.sh`.
-
-The script reconnects the existing ADB device, checks the package and reads the device ID from cvd fleet. Compose builds two services. The first build requires Internet access. Python and its dependencies stay in Docker. No Docker socket is mounted. If the Android container is recreated, rerun the script.
-
-## What to expect
-
-Relay wakes Android, opens com.qsoone.qso_one/.MainActivity and tries to continue past recognized English welcome and update prompts. QSO One supplies the actual sign-in screen. If a button is not recognized or Android requests permission, tap it yourself. If already signed in, the existing session can resume. Relay never enters credentials. The onboarding helper briefly inspects Android UI metadata using a temporary file inside Android, removes it on shell exit and skips forms with password or text entry fields.
-
-The loading screen clears once the video starts and the input channel opens. Click or tap the video to control Android. Use the Android on-screen keyboard or a physical keyboard with the video focused. Choose Enable audio if playback is blocked. Click Mic off once to share the microphone and again to stop sharing. Accept the browser permission prompt. Use QSO One's own PTT to transmit. Hiding the tab stops the microphone. Disconnect ends the web connection and leaves Android running.
-
-**One trusted user only.** Disconnecting does not sign you out of QSO One or erase Android data. Sign out inside QSO One before handing the machine to another person. This is a remote Android screen with access to the device, without kiosk enforcement or user authentication. The one-tab limit applies only to this Relay backend. Do not publish this prototype to other users.
-
-## Troubleshooting
-
-Run these from the repository root. The tests use simulated Android and signaling endpoints.
+Open http://localhost:9443. The manager resolves the local image to an immutable ID at startup. Each accepted WebSocket gets a new container writable layer and fresh anonymous volumes. No guest data directories are mounted. Closing the lease triggers docker rm -fv. The manager serializes requests and retries removal before provisioning another guest. Never run two managers for this project. After a manual stop, run both commands below, including after an interrupted test.
 
 ```bash
+sudo python3 guest_manager.py --cleanup
+sudo docker compose down
+```
+
+## HAMNET deployment
+
+1. Install a root-owned checkout at /opt/hamnet-relay. Keep the host, Docker bridge, ADB, Cuttlefish UI and port 9443 inaccessible to remote clients. Restrict ingress to authorized WireGuard peers. Check local network rules for this use and keep QSO One's Internet egress on the station.
+2. Adapt [the host nginx example](../deploy/https.conf.example) to your tunnel address and hostname. Supply a browser-trusted server certificate and a dedicated operator CA. Install a client certificate on each authorized device. Validate with nginx -t before reloading. Test that clients without a certificate cannot open the app or WebSocket.
+3. For direct WebRTC, route the negotiated media addresses through the tunnel. If publishing Docker ports, copy [the example](../deploy/media.yaml.example) to compose.override.yaml and match the actual Cuttlefish media range, protocols and advertised ICE address. Publishing ports alone does not rewrite candidates. Restrict forwarded Docker traffic as well as host traffic. Never expose the signaling or debugging ports.
+4. Create root-owned /etc/hamnet-relay.env with the actual station settings. Use this file for systemd, avoiding conflicting Compose .env settings.
+
+```ini
+ANDROID_IMAGE=station-clean:v1
+CVD_ID=cvd_1-1-1
+PUBLIC_ORIGIN=https://relay.example.org
+```
+
+5. Install and start the supervisor.
+
+```bash
+sudo install -m 0644 deploy/hamnet-relay.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now hamnet-relay
+sudo journalctl -u hamnet-relay -n 50
 sudo bash diagnose.sh
-sudo docker compose logs --tail=50 backend browser
-sudo docker compose exec backend python -m unittest -v
 ```
 
-- ADB unavailable or offline — run `sudo docker exec relay-android /android/bin/adb connect 127.0.0.1:6520`, then rerun start.sh. It expects one running guest with the existing ADB server on container loopback port 5037.
-- Device lookup fails — check `sudo docker exec relay-android cvd fleet`. For the original device run `sudo CVD_ID=cvd_1-1-1 bash start.sh`.
-- Station in use — close other Relay windows and retry. A broken connection can take a minute to expire.
-- No video — verify the original Cuttlefish client at https://localhost:1443/devices/cvd_1-1-1/files/client.html still works, then close it. Check the existing Cuttlefish media port mappings and firewall. The browser connects to Cuttlefish directly over WebRTC. HTTP success alone does not confirm media connectivity.
-- No sound — enable audio, check volume and Android microphone permissions, and allow microphone access for the new localhost site. Browser overrides for the original Cuttlefish UI are unnecessary here.
-- Stop the two Relay services with `sudo docker compose down`. This leaves relay-android intact.
+Stop with sudo systemctl stop hamnet-relay. The stop hook removes the managed guest and takes down Relay. A host or manager crash can delay removal until restart. Check for an orphan before reopening access.
 
-## Deployment notes
+## Acceptance test before sharing
 
-The browser connects to nginx on 127.0.0.1 port 9443. nginx forwards HTTP and WebSocket traffic over a Unix socket to the Python aiohttp backend. That process shares the existing Android container's network namespace. It accepts the local Cuttlefish self-signed certificate only for its internal loopback connection on port 1443. The service worker caches static assets only. The PWA sends media and most input directly over WebRTC. The backend also accepts a limited set of navigation and pointer commands over the session WebSocket. The browser does not use a public STUN or TURN service.
+- Connect through the authenticated tunnel. Verify video, touch, audio and microphone. Confirm a second tab reports busy without interrupting the first.
+- While connected, run the following on the host. Record the container ID and Android boot ID. Use a test account only.
 
-For a future HAMNET deployment, configure WireGuard outside Relay. Add a trusted HTTPS reverse proxy with WebSocket support, preserve Host, set PUBLIC_ORIGIN to the exact HTTPS origin without a trailing slash and make the negotiated WebRTC addresses reachable through the tunnel. PUBLIC_ORIGIN alone does not expose a server, set up TLS or enforce VPN routing. Add authentication, isolated disposable Android sessions and session cleanup before sharing access.
+```bash
+sudo docker inspect -f '{{.Id}}' hamnet-relay-disposable
+sudo docker exec hamnet-relay-disposable /android/bin/adb -s 127.0.0.1:6520 shell cat /proc/sys/kernel/random/boot_id
+sudo docker exec hamnet-relay-disposable /android/bin/adb -s 127.0.0.1:6520 shell touch /sdcard/relay-marker
+```
+
+- Disconnect and confirm the container disappears with sudo bash diagnose.sh. Reconnect and verify both IDs changed, QSO One asks for sign-in and the command below reports a missing file. Repeat after page reload, cancellation during boot and dropped connectivity. Allow time for WebSocket heartbeat expiry.
+
+```bash
+sudo docker exec hamnet-relay-disposable /android/bin/adb -s 127.0.0.1:6520 shell ls /sdcard/relay-marker
+```
+
+- Test an unavailable image or incorrect device ID on a staging station. No old screen should appear. If boot fails, inspect the systemd journal and check the image contract. If only video fails, check ICE routing and firewall rules.

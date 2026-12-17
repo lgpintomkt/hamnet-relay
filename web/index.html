@@ -8,6 +8,7 @@
     />
     <meta name="theme-color" content="#090f17" />
     <link rel="icon" href="/192.png" />
+    <link rel="apple-touch-icon" href="/192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="stylesheet" href="/style.css" />
     <title>Relay • HAMNET</title>
@@ -31,7 +32,7 @@
         <symbol id="expand" viewBox="0 0 24 24">
           <path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6" />
         </symbol>
-        <symbol id="back" viewBox="0 0 24 24">
+        <symbol id="back-icon" viewBox="0 0 24 24">
           <path d="M20 12H4m7-7-7 7 7 7" />
         </symbol>
       </defs>
@@ -124,14 +125,30 @@
       <div class="eyebrow"><i></i><span id="badge">Remote station</span></div>
       <h1>QSO One</h1>
       <div id="idle" hidden>
-        <p id="intro">Station disconnected.</p>
+        <p id="station-name" hidden></p>
+        <p id="intro" role="status">Station disconnected.</p>
+        <label id="call-label" hidden>Amateur radio callsign
+          <input id="callsign" maxlength="16" spellcheck="false" autocapitalize="characters" placeholder="Your callsign">
+        </label>
+        <section id="contacts" hidden></section>
+        <label id="join-mic" hidden>
+          <input type="checkbox" id="share-mic" checked>
+          Share microphone when connected
+        </label>
         <button id="connect" class="primary">
           Reconnect <svg><use href="#arrow" /></svg>
         </button>
+        <p id="mic-options" hidden><a href="/mic-check.html">Microphone setup</a></p>
+        <button id="forget-browser" hidden>Forget this browser</button>
       </div>
       <div id="loading">
         <div class="meter"><div></div></div>
         <p id="phase" role="status">Connecting to the station…</p>
+        <div id="approval" hidden>
+          <strong id="code" aria-live="polite"></strong>
+          <p>Confirm this code with the station owner within two minutes.</p>
+        </div>
+        <button id="play" hidden>Start video</button>
         <button id="cancel">Cancel</button>
       </div>
       <p role="alert" id="error"></p>
@@ -146,6 +163,9 @@
         </button>
       </div>
       <div id="screen">
+        <input id="soft-keys" tabindex="-1" aria-label="Type into Android" autocomplete="off"
+          autocorrect="off" autocapitalize="off" spellcheck="false" inputmode="text">
+        <canvas id="frames" tabindex="0" aria-label="QSO One Android display" hidden></canvas>
         <video
           tabindex="0"
           aria-label="QSO One Android display"
@@ -157,7 +177,13 @@
       </div>
       <div class="dock">
         <button id="back" aria-label="Android back" title="Android back">
-          <svg><use href="#back" /></svg>
+          <svg><use href="#back-icon" /></svg>
+        </button>
+        <button id="keyboard-button" hidden aria-label="Show keyboard" title="Show keyboard">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="1" y="5" width="22" height="14" rx="2"/>
+            <path d="M5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8"/>
+          </svg>
         </button>
         <button id="talk" aria-pressed="false">
           <svg><use href="#mic" /></svg><span>Mic off</span>
@@ -180,6 +206,37 @@
       </div>
       <div id="toast" role="status" hidden></div>
     </section>
+    <dialog id="add-app" aria-labelledby="add-title">
+      <div class="dialogtitle">
+        <img src="/192.png" alt="" width="42" height="42" />
+        <button id="close-add" aria-label="Close" autofocus>×</button>
+      </div>
+      <h2 id="add-title">Install HAMNET Relay</h2>
+      <div id="add-host"></div>
+      <h3 id="add-method"></h3>
+      <p id="add-steps"></p>
+      <details id="setup" hidden>
+        <summary id="guide-label">Browser settings</summary>
+        <h3 id="method"></h3>
+        <p id="caution" hidden>Use a dedicated test profile. Check the station address with the operator first. This exception grants extra browser privileges over unencrypted HTTP. Traffic can be read or changed in transit.</p>
+        <p id="steps"></p>
+        <code id="setting"></code>
+        <p id="apply"></p>
+        <p id="verify"></p>
+        <p id="undo"></p>
+      </details>
+      <p id="install-check"><a href="/mic-check.html" target="_blank" rel="noopener">Check microphone in a new tab</a></p>
+      <div id="desktop-link" hidden>
+        <a id="download-link" class="primary" download="HAMNET Relay.url">Save desktop shortcut</a>
+        <p>Save the file to your desktop. It opens in your default browser.</p>
+      </div>
+      <p id="add-tip"></p>
+    </dialog>
+    <script src="/mic-check.js" data-install defer></script>
+    <script src="/install.js" defer></script>
+    <script src="/access.js" defer></script>
+    <script src="/codec.js" defer></script>
+    <script src="/voice.js" defer></script>
     <script src="/app.js" defer></script>
   </body>
 </html>

@@ -1,31 +1,18 @@
 "use strict";
 const $ = (s) => document.querySelector(s),
   video = $("video"),
+  frames = $("#frames"),
   audio = $("audio");
-let current, toastTimer, installPrompt;
+const operator = document.documentElement?.dataset?.operator === "voice";
+const tunnel = operator || location.protocol === "http:" &&
+  !["localhost", "127.0.0.1"].includes(location.hostname);
+let current, toastTimer;
 function clock() {
   $("time").textContent = new Date().toISOString().slice(11, 19) + " UTC";
 }
 clock();
 setInterval(clock, 1000);
-const installButtons = document.querySelectorAll(".install");
-function showInstall(enabled) {
-  for (const b of installButtons) b.hidden = !enabled;
-}
-window.addEventListener("beforeinstallprompt", (e) => {
-  e.preventDefault();
-  installPrompt = e;
-  showInstall(true);
-});
-for (const b of installButtons)
-  b.onclick = async () => {
-    if (installPrompt) {
-      await installPrompt.prompt();
-      showInstall(false);
-    }
-  };
-window.addEventListener("appinstalled", () => showInstall(false));
-if ("serviceWorker" in navigator)
+if (!operator && "serviceWorker" in navigator)
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 function valid(s) {
   return current === s;
@@ -55,6 +42,10 @@ function lift(s) {
 }
 function mute(s) {
   if (!s) return;
+  releaseFrame(s);
+  s.joinMic?.cancel();
+  s.joinMic = null;
+  s.voice?.mute();
   s.track?.stop();
   s.track = null;
   if (s.sender) s.sender.replaceTrack(null).catch(() => {});
@@ -64,12 +55,21 @@ function mute(s) {
 function stop(s, msg = "") {
   if (!s || !valid(s)) return;
   current = null;
+  clearTimeout(s.typingTimer);
+  s.typing = "";
+  softKeys.value = "";
+  keyboardButton.hidden = true;
+  frames.hidden = true;
+  frames.width = 0;
+  $("#play").hidden = true;
+  $("#approval").hidden = true;
   clearTimeout(s.timeout);
   clearTimeout(s.lost);
   clearTimeout(s.micTimer);
   lift(s);
   releaseKeys(s);
   mute(s);
+  s.voice?.close();
   send(s, { type: "stop" });
   s.pc?.close();
   s.ws?.close();
@@ -86,6 +86,7 @@ function stop(s, msg = "") {
     ? "Connection interrupted."
     : "Station disconnected.";
   $("#error").textContent = msg;
+  if (tunnel) window.refreshAccess?.();
 }
 function soundState() {
   const off = audio.paused || audio.muted;
@@ -107,6 +108,204 @@ $("#sound").onclick = async () => {
 audio.onplay = audio.onpause = soundState;
 $("#volume").oninput = () => (audio.volume = Number($("#volume").value));
 $("#volume").oninput();
+async function drawScreen(s, blob) {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    if (!valid(s)) return;
+    if (frames.width !== bitmap.width || frames.height !== bitmap.height) {
+      frames.width = bitmap.width;
+      frames.height = bitmap.height;
+    }
+    frames.getContext("2d").drawImage(bitmap, 0, 0);
+    if (!s.active) {
+      clearTimeout(s.timeout);
+      s.active = true;
+      video.hidden = true;
+      frames.hidden = false;
+      frames.style.cursor = "grab";
+      document.body.classList.add("connected");
+      $("#live").hidden = false;
+      keyboardButton.hidden = false;
+      frames.focus?.({preventScroll: true});
+      s.voice?.activate();
+      if (s.noBridge) notice("Station audio bridge offline. Ask the owner to start it and reconnect.");
+    }
+    send(s, { type: "frame" });
+  } finally {
+    bitmap.close();
+  }
+}
+
+function framePoint(e, clamp = false) {
+  const r = frames.getBoundingClientRect();
+  const scale = Math.min(r.width / frames.width, r.height / frames.height);
+  if (!Number.isFinite(scale) || scale <= 0) return;
+  const x = (e.clientX - r.left - r.width / 2) / (scale * frames.width) + 0.5;
+  const y = (e.clientY - r.top - r.height / 2) / (scale * frames.height) + 0.5;
+  if (!clamp && (x < 0 || x >= 1 || y < 0 || y >= 1)) return;
+  const unit = n => Math.max(0, Math.min(65535, Math.floor(n * 65536)));
+  return {u: unit(x), v: unit(y)};
+}
+frames.onpointerdown = e => {
+  const s = current;
+  if (!s?.frames || !s.active || e.button !== 0 || s.frameFinger != null) return;
+  const point = framePoint(e);
+  if (!point) return;
+  e.preventDefault();
+  flushTyping(s);
+  frames.focus({preventScroll: true});
+  frames.setPointerCapture(e.pointerId);
+  s.frameFinger = e.pointerId;
+  s.lastPoint = s.originPoint = point;
+  s.originX = e.clientX;
+  s.originY = e.clientY;
+  s.nextMove = 0;
+  s.gesture = "pending";
+  frames.style.cursor = "grabbing";
+  // A moving finger gets one Android swipe. A stationary press must stay
+  // down until release for PTT, long presses and live dragging.
+  s.pressTimer = setTimeout(() => {
+    if (!valid(s) || s.gesture !== "pending" || s.frameFinger == null) return;
+    s.gesture = "hold";
+    s.hold = setInterval(() => send(s, {type: "hold"}), 1000);
+    send(s, {type: "pointer", action: "down", ...point});
+  }, 160);
+};
+function moveFrame(e, final) {
+  const s = current;
+  if (!s || s.frameFinger !== e.pointerId) return;
+  const point = framePoint(e, true);
+  if (!point || (s.lastPoint.u === point.u && s.lastPoint.v === point.v)) return;
+  if (s.gesture !== "hold") {
+    if (Math.hypot(e.clientX - s.originX, e.clientY - s.originY) >= 6) {
+      clearTimeout(s.pressTimer);
+      s.gesture = "swipe";
+    }
+    s.lastPoint = point;
+    return;
+  }
+  const now = performance.now();
+  if (!final && (now < s.nextMove || s.ws.bufferedAmount > 8192)) return;
+  s.nextMove = now + 120;
+  s.lastPoint = point;
+  send(s, {type: "pointer", action: "move", ...point});
+}
+frames.onpointermove = e => moveFrame(e, false);
+function releaseFrame(s, action = "cancel") {
+  if (s?.frameFinger == null) return;
+  clearTimeout(s.pressTimer);
+  clearInterval(s.hold);
+  s.frameFinger = null;
+  frames.style.cursor = "grab";
+  const gesture = s.gesture;
+  s.gesture = null;
+  if (gesture === "hold") send(s, {type: "pointer", action});
+  else if (action === "up" && gesture === "swipe")
+    send(s, {type: "pointer", action: "swipe", ...s.originPoint,
+      endU: s.lastPoint.u, endV: s.lastPoint.v});
+  else if (action === "up") send(s, {type: "pointer", action: "tap", ...s.originPoint});
+}
+frames.onpointerup = frames.onpointercancel = frames.onlostpointercapture = e => {
+  if (!current || current.frameFinger !== e.pointerId) return;
+  if (e.type === "pointerup") moveFrame(e, true);
+  releaseFrame(current, e.type === "pointerup" ? "up" : "cancel");
+};
+frames.onwheel = e => {
+  const s = current;
+  if (!s?.frames || !s.active || e.ctrlKey || s.frameFinger != null) return;
+  const point = framePoint(e);
+  if (!point) return;
+  e.preventDefault();
+  const now = performance.now();
+  if (now < s.nextWheel) return;
+  const dx = e.deltaX || (e.shiftKey ? e.deltaY : 0);
+  const dy = e.shiftKey ? 0 : e.deltaY;
+  if (!dx && !dy) return;
+  s.nextWheel = now + 350;
+  const horizontal = Math.abs(dx) > Math.abs(dy);
+  const offset = Math.sign(horizontal ? dx : dy) * 9500;
+  const center = Math.max(10500, Math.min(55000, horizontal ? point.u : point.v));
+  flushTyping(s);
+  send(s, {type: "pointer", action: "swipe", ...point, endU: point.u, endV: point.v,
+    ...(horizontal ? {u: center + offset, endU: center - offset}
+                   : {v: center + offset, endV: center - offset})});
+};
+frames.oncontextmenu = e => e.preventDefault();
+
+// The HAMNET canvas has no WebRTC input channel. Forward only intentional
+// typing on the focused display or the on-demand mobile input.
+const softKeys = $("#soft-keys"), keyboardButton = $("#keyboard-button");
+function flushTyping(s) {
+  if (!s?.typing) return;
+  clearTimeout(s.typingTimer);
+  const text = s.typing;
+  s.typing = "";
+  if (valid(s) && s.active) send(s, {type: "keyboard", text});
+}
+function typeText(text) {
+  const s = current;
+  if (!s?.frames || !s.active || !text) return;
+  if (text.length > 128 || /[^ -~]/.test(text)) {
+    notice("Use the Android keyboard for accented characters. Paste up to 128 printable ASCII characters.");
+    return;
+  }
+  if ((s.typing || "").length + text.length > 128) flushTyping(s);
+  s.typing = (s.typing || "") + text;
+  if (s.typing.length === text.length)
+    s.typingTimer = setTimeout(() => flushTyping(s), 65);
+}
+function sendKey(key) {
+  if (!current?.frames || !current.active) return;
+  flushTyping(current);
+  send(current, {type: "keyboard", key});
+}
+function keyboardEvent(e) {
+  if (!current?.frames || !current.active || e.isComposing || e.key === "Process") return;
+  const altGr = e.getModifierState?.("AltGraph");
+  if ((e.ctrlKey || e.metaKey) && !altGr && e.key.toLowerCase() === "a") {
+    e.preventDefault();
+    return sendKey("SelectAll");
+  }
+  if ((e.ctrlKey || e.metaKey || e.altKey) && !altGr) return;
+  if (["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown",
+       "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    sendKey(e.key === "Tab" && e.shiftKey ? "Previous" : e.key);
+  } else if (e.currentTarget !== softKeys && e.key.length === 1) {
+    e.preventDefault();
+    typeText(e.key);
+  }
+}
+frames.onkeydown = softKeys.onkeydown = keyboardEvent;
+frames.onpaste = softKeys.onpaste = e => {
+  if (!current?.frames || !current.active || !e.clipboardData) return;
+  e.preventDefault();
+  typeText(e.clipboardData.getData("text/plain"));
+};
+frames.onblur = () => flushTyping(current);
+function resetSoftKeys() {
+  // A placeholder keeps mobile Backspace available in an otherwise empty field.
+  softKeys.value = " ";
+  softKeys.setSelectionRange?.(1, 1);
+}
+keyboardButton.onclick = () => {
+  if (!current?.frames || !current.active) return;
+  resetSoftKeys();
+  softKeys.focus();
+};
+softKeys.oninput = e => {
+  if (e.isComposing) return;
+  if (e.inputType === "deleteContentBackward") sendKey("Backspace");
+  else if (e.inputType === "deleteContentForward") sendKey("Delete");
+  else if (e.inputType === "insertLineBreak") sendKey("Enter");
+  else typeText(e.data || softKeys.value.slice(1));
+  resetSoftKeys();
+};
+softKeys.onblur = () => {
+  softKeys.value = "";
+  flushTyping(current);
+};
+
 function startSignal(s) {
   const ws = (s.ws = new WebSocket(
     (location.protocol === "https:" ? "wss://" : "ws://") +
@@ -120,18 +319,44 @@ function startSignal(s) {
     queue = queue
       .then(async () => {
         if (!valid(s)) return;
+        if (s.frames && typeof e.data !== "string") {
+          await drawScreen(s, e.data);
+          return;
+        }
         const m = JSON.parse(e.data);
+        if (m.display === "png" && tunnel) {
+          s.frames = true;
+          if (m.voice) window.startVoice(s, m.voice);
+          else {
+            s.noBridge = true;
+            s.joinMic?.cancel();
+            s.joinMic = null;
+          }
+          send(s, { type: "frame" });
+        }
+        if (m.unchanged && s.frames) send(s, { type: "frame" });
+        if (m.keyboardOK === false) notice("Android could not enter that key or text.");
+        if (m.pointerOK === false) notice("Tap failed. Try again.");
         if (m.error) throw Error(m.error);
-        if (m.stage) progress(s, m.stage, Math.min(70, s.progress + 12));
+        if (m.approval) {
+          $("#code").textContent = m.approval;
+          $("#approval").hidden = false;
+          progress(s, "Waiting for station approval", 15);
+        }
+        if (m.stage) {
+          $("#approval").hidden = true;
+          progress(s, m.stage, Math.min(70, s.progress + 12));
+        }
         if (m.ready) peer(s);
         if (m.signal) await signal(s, m.signal);
       })
       .catch((e) => stop(s, e.message));
   };
 }
-function connect() {
-  if (current) return;
+function connect(mic) {
+  if (current) return mic?.cancel?.();
   const s = (current = { progress: 0, candidates: [], keys: new Set() });
+  if (mic?.cancel) s.joinMic = mic;
   $("#error").textContent = "";
   $("#idle").hidden = true;
   $("#loading").hidden = false;
@@ -140,7 +365,7 @@ function connect() {
   s.timeout = setTimeout(
     () =>
       stop(s, "Timed out waiting for Android video. Check Cuttlefish and ADB."),
-    95000,
+    tunnel ? 455000 : 335000,
   );
   try {
     startSignal(s);
@@ -158,6 +383,23 @@ $("#full").onclick = async () => {
   } catch {
     notice("Full screen is unavailable in this browser.");
   }
+};
+async function playVideo(s) {
+  const stream = video.srcObject;
+  try {
+    await video.play();
+  } catch (error) {
+    if (!valid(s) || stream !== video.srcObject || s.playing) return;
+    if (error.name === "NotAllowedError" || error.name === "AbortError") {
+      $("#play").hidden = false;
+      progress(s, "Select Start video to continue", 85);
+    } else {
+      stop(s, "Video playback failed (" + error.name + ").");
+    }
+  }
+}
+$("#play").onclick = () => {
+  if (current?.video) playVideo(current);
 };
 function peer(s) {
   const pc = (s.pc = new RTCPeerConnection({ iceServers: [] }));
@@ -195,20 +437,19 @@ function peer(s) {
       audio.muted = false;
       audio.play().catch(soundState);
     } else if (!s.video || streams[0]?.id === "display_0") {
+      if (s.video === track) return;
+      s.playing = false;
       s.video = track;
       s.label = streams[0]?.id?.startsWith("display_")
         ? streams[0].id
         : "display_0";
       video.onplaying = () => {
+        $("#play").hidden = true;
         s.playing = true;
         reveal(s);
       };
       video.srcObject = new MediaStream([track]);
-      video
-        .play()
-        .catch(() =>
-          stop(s, "Video playback failed. Check browser permissions."),
-        );
+      playVideo(s);
     }
   };
   send(s, { type: "request-offer", ice_servers: [] });
@@ -339,6 +580,7 @@ video.onpointerup =
     };
 video.oncontextmenu = (e) => e.preventDefault();
 window.onblur = () => {
+  releaseFrame(current);
   lift(current);
   releaseKeys(current);
 };
@@ -373,6 +615,33 @@ video.onkeydown = video.onkeyup = (e) => {
 };
 video.onblur = () => releaseKeys(current);
 window.addEventListener("pageshow", (e) => {
-  if (e.persisted && !current) connect();
+  if (!tunnel && e.persisted && !current) connect();
 });
-connect();
+if (tunnel) {
+  $("#loading").hidden = true;
+  $("#idle").hidden = false;
+  $("#talk").hidden = true;
+  $("#intro").textContent = "The station owner must approve each session.";
+  $("#connect").firstChild.textContent = "Request session ";
+  if (!operator) {
+    $("#mic-options").hidden = false;
+    $("#mic-options a").textContent = window.isSecureContext &&
+      navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode
+      ? "Test microphone" : "Set up microphone";
+  }
+  window.stationAccess?.(connect);
+  $("#sound").hidden = true;
+  $("#volume").hidden = true;
+  $("#badge").textContent = "WebDV · Checking station";
+  fetch("/health", { cache: "no-store" })
+    .then((response) => response.json())
+    .then((state) => {
+      if (!state.approval_required) throw Error();
+      $("#badge").textContent = state.busy
+        ? "WebDV · Station busy"
+        : state.guest_socket ? "WebDV · Online" : "WebDV · Unavailable";
+    })
+    .catch(() => { $("#badge").textContent = "WebDV · Health check failed"; });
+} else {
+  connect();
+}
