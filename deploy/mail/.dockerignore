@@ -1,2 +1,4 @@
 *
 !alerts.py
+!*.go
+!go.mod

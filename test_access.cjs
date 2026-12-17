@@ -45,13 +45,10 @@ test("contact choices, pending reload, approval and explicit connect", async () 
   const children = elements.contacts.children;
   assert.equal(children[0].textContent, "00123456");
   assert.ok(children.some(n => n.textContent === "237370235232"));
-  const link = new URL(children.find(n => n.href).href);
-  assert.equal(link.protocol, "mailto:");
-  assert.equal(link.searchParams.get("subject"), "//WL2K HAMNET Relay - Access Request");
-  assert.match(link.searchParams.get("body"), /CT1ABC.*00123456/);
+  assert.match(JSON.stringify(children), /CR7CKE@winlink.org/);
   children.find(n => n.textContent === "Copy request message").onclick();
-  assert.equal(children.at(-1).textContent, link.searchParams.get("body"));
-  assert.match(JSON.stringify(children), /44.149.130.136:8772/);
+  assert.match(children.at(-1).textContent, /CT1ABC.*00123456/);
+  assert.doesNotMatch(JSON.stringify(children), /44.149.130.136|mailto:/);
   await poll();
   assert.equal(elements.contacts.children, children);
   status = "approved";
@@ -68,6 +65,6 @@ test("contact choices, pending reload, approval and explicit connect", async () 
   assert.match(panel, /EchoLink · CQ0USE/);
   assert.match(panel, /Serra da Estrela · CQ0VSE/);
   assert.match(panel, /No email is needed/);
-  assert.match(panel, /Send a Winlink follow-up/);
+  assert.doesNotMatch(panel, /mailto:|8772|DB0BT|CR7CKE@winlink.org/);
   assert.match(panel, /237370235232/);
 });
