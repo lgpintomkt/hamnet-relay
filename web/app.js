@@ -552,6 +552,12 @@ if (tunnel) {
   $("#talk").hidden = true;
   $("#intro").textContent = "The station owner must approve each session.";
   $("#connect").firstChild.textContent = "Request session ";
+  if (!operator) {
+    $("#mic-options").hidden = false;
+    $("#mic-options a").textContent = window.isSecureContext &&
+      navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode
+      ? "Test microphone" : "Set up microphone";
+  }
   window.stationAccess?.(connect);
   $("#sound").hidden = true;
   $("#volume").hidden = true;
