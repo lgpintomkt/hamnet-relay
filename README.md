@@ -32,6 +32,15 @@ This service is currently operational and running on HAMNET at:
 
 > **Note:** This host is only accessible from within the **HAMNET** network. You must be connected either via a local **RF access point** or an active **HAMNET VPN tunnel** to reach it.
 
+This WebDV system is hosted at a site designed for communications resilience, with:
+
+- **Primary Internet:** Starlink low Earth orbit (LEO) satellite connectivity.
+- **Backup Internet:** LTE cellular connectivity.
+- **Uninterruptible power supply (UPS):** short-term power continuity during outages and generator startup.
+- **Power generator:** backup electricity for extended grid failures.
+
+The combination of independent Internet access technologies and layered backup power provides a high degree of resilience, including during major infrastructure disruptions and catastrophic events. Continued operation still depends on equipment, fuel, and the availability of the operationals during a crisis. Hence why multiple relay sites on HAMNET could greatly improve the resilience of this service.
+
 > [!IMPORTANT]
 > Each accepted PWA connection starts a disposable Android guest. The station requires a trusted clean image and a host guest manager. Use the [deployment guide](docs/station.md) to configure authenticated HTTPS and test isolation before granting access.
 
