@@ -1,4 +1,4 @@
 *
 !alerts.py
-!*.go
-!go.mod
+!pat_send.py
+!test_pat.py

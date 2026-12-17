@@ -40,7 +40,7 @@ class TestWinlink(unittest.TestCase):
         self.assertNotIn("CT1XYZ", str(self.store.public))
         self.assertNotIn("gateways", self.store.public["contact"]["winlink"])
         args, kwargs = self.send.call_args
-        self.assertEqual(args[0], ["/usr/local/bin/b2send"])
+        self.assertEqual(args[0], ["python3", "/pat_send.py"])
         msg = json.loads(kwargs["input"])
         self.assertEqual(msg["To"], "CR7CKE")
         self.assertEqual(msg["From"], "CT1XYZ")
