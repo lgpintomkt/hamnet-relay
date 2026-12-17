@@ -359,6 +359,41 @@ async def voice_peer(current):
             await current.close()
 
 
+# Physical and mobile keyboard input on the approved HAMNET display only.
+DISPLAY_KEYS = {
+    "Backspace": "KEYCODE_DEL", "Delete": "KEYCODE_FORWARD_DEL",
+    "Enter": "KEYCODE_ENTER", "Tab": "KEYCODE_TAB", "Escape": "KEYCODE_ESCAPE",
+    "Home": "KEYCODE_MOVE_HOME", "End": "KEYCODE_MOVE_END",
+    **{"Arrow" + d.title(): "KEYCODE_DPAD_" + d for d in ("UP", "DOWN", "LEFT", "RIGHT")},
+}
+
+
+async def display_keyboard(data):
+    key, text = data.get("key"), data.get("text")
+    try:
+        if isinstance(key, str) and text is None:
+            if key == "Previous":
+                return await navigate("PREV")
+            if key == "SelectAll":
+                return await command_ok("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
+            if key in DISPLAY_KEYS:
+                return await command_ok("input keyevent " + DISPLAY_KEYS[key])
+        if key is None and isinstance(text, str) and re.fullmatch(r"[ -~]{1,128}", text):
+            # Android input text treats %s as a space. Keep literal %s in separate
+            # arguments. Only octal digits from the browser reach the shell.
+            parts = re.split(r"(?<=%)(?=s)", text)
+            if len(parts) > 8:
+                return False
+            for part in parts:
+                encoded = "".join("\\%03o" % ord(ch) for ch in part)
+                if not await command_ok("input text \"$(printf '" + encoded + "')\""):
+                    return False
+            return True
+    except (TimeoutError, OSError, Problem, a.IncompleteReadError):
+        pass
+    return False
+
+
 async def screen_loop(ws):
     """Attach audio only for the lifetime of an approved screen session."""
     async def notify(text):
@@ -435,6 +470,8 @@ async def screen_commands(ws, touch):
                 if ok and data["action"] == "down":
                     deadline = clock.time() + 4
                 await ws.send_json({"pointerOK": ok})
+            elif kind == "keyboard":
+                await ws.send_json({"keyboardOK": await display_keyboard(data)})
             elif kind == "back":
                 await android.shell("input keyevent KEYCODE_BACK")
             else:

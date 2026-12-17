@@ -334,9 +334,39 @@ class TestTunnel(AioHTTPTestCase):
                 await ws.send_json({"type": "pointer", "action": "tap", "u": 3, "v": 4})
                 self.assertTrue((await ws.receive_json())["pointerOK"])
                 tap.assert_awaited_once()
+                with patch.object(station, "command_ok", return_value=True) as key:
+                    await ws.send_json({"type": "keyboard", "key": "Enter"})
+                    self.assertTrue((await ws.receive_json())["keyboardOK"])
+                    key.assert_awaited_once_with("input keyevent KEYCODE_ENTER")
+                    await ws.send_json({"type": "keyboard", "key": "arbitrary"})
+                    self.assertFalse((await ws.receive_json())["keyboardOK"])
                 await ws.send_json({"type": "frame"})
                 self.assertTrue((await ws.receive_json())["unchanged"])
                 await ws.send_json({"type": "stop"})
                 await ws.receive()
             writer.close.assert_called_once()
             webrtc.assert_not_awaited()
+
+
+class KeyboardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_keyboard_rejects_untrusted_commands(self):
+        with patch.object(station, "command_ok") as command:
+            for data in ({"key": "KEYCODE_POWER"}, {"key": "Home; exit"}, {"key": []},
+                         {"text": "test\n"}, {"text": "a"*129}, {"text": "é"}, {"text": ""}):
+                self.assertFalse(await station.display_keyboard(data))
+            command.assert_not_awaited()
+
+    async def test_text_punctuation_and_control_keys(self):
+        import subprocess
+        text = "".join(chr(n) for n in range(32, 127)) + "%s"
+        with patch.object(station, "command_ok", return_value=True) as command:
+            self.assertTrue(await station.display_keyboard({"text": text}))
+            result = ""
+            for call in command.await_args_list:
+                cmd = call.args[0]
+                self.assertRegex(cmd, r"""^input text "\$\(printf '(?:\\[0-7]{3})+'\)"$""")
+                result += subprocess.check_output(
+                    ["/bin/sh", "-c", cmd.replace("input text", "printf '%s'", 1)], text=True)
+            self.assertEqual(result, text)
+            self.assertTrue(await station.display_keyboard({"key": "Backspace"}))
+            command.assert_awaited_with("input keyevent KEYCODE_DEL")

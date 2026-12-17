@@ -90,3 +90,47 @@ test("named station renders frames and maps taps inside the display", async () =
   element("#end").onclick();
   assert.equal(canvas.width, 0);
 });
+
+test("HAMNET keyboard forwards layout characters before navigation and handles mobile input", async () => {
+  const { element, sockets } = client("http://cr7cke-2.wg.hamnet.cloud");
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const canvas = element("#frames"), soft = element("#soft-keys");
+  canvas.getContext = () => ({drawImage() {}});
+  let focus = 0;
+  canvas.focus = () => focus++;
+  soft.focus = () => focus++;
+  const key = (key, options = {}) => canvas.onkeydown({key, preventDefault() {}, ...options});
+  key("z");
+  element("#connect").onclick();
+  const ws = sockets[0];
+  ws.onmessage({data: '{"display":"png"}'});
+  await tick();
+  ws.onmessage({data: {}});
+  await tick();
+  assert.equal(focus, 1);
+  ws.sent.length = 0;
+  key("r", {ctrlKey: true});
+  key("Shift");
+  key("A");
+  key("@", {ctrlKey:true, altKey:true, getModifierState: () => true});
+  key(" ");
+  key("Enter");
+  key("Tab", {shiftKey:true});
+  key("ArrowLeft");
+  element("#keyboard-button").onclick();
+  assert.equal(focus, 2);
+  soft.oninput({data:"x",inputType:"insertText"});
+  soft.oninput({inputType:"deleteContentBackward"});
+  canvas.onpaste({clipboardData: {getData: () => "CR7CKE-2"}, preventDefault() {}});
+  canvas.onblur();
+  assert.deepEqual(ws.sent, [
+    {type:"keyboard",text:"A@ "}, {type:"keyboard",key:"Enter"},
+    {type:"keyboard",key:"Previous"}, {type:"keyboard",key:"ArrowLeft"},
+    {type:"keyboard",text:"x"}, {type:"keyboard",key:"Backspace"},
+    {type:"keyboard",text:"CR7CKE-2"},
+  ]);
+  element("#end").onclick();
+  key("x");
+  assert.equal(element("#keyboard-button").hidden, true);
+  assert.equal(ws.sent.at(-1).type, "stop");
+});
