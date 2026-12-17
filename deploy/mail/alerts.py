@@ -26,14 +26,18 @@ def settings(path=CONFIG):
     mail = config.get("notifications", {})
     if mail.get("enabled", False) is not True:
         return None
-    sender = mail.get("mycall", "").upper()
+    login = mail.get("mycall", "").upper()
+    sender = mail.get("tactical_from", login).strip().upper()
     contact = config["contact"]["winlink"]
-    recipient = contact["address"].upper()
+    recipient = mail.get("recipient", contact["address"]).strip().upper()
     name = config["station"]["name"]
-    if not re.fullmatch(r"[A-Z0-9]{3,10}(-[0-9]{1,2})?", sender):
-        raise ValueError("Set notifications.mycall to your authorized Winlink sender")
-    if not re.fullmatch(r"[A-Z0-9-]{3,15}@WINLINK[.]ORG", recipient):
-        raise ValueError("Use a Winlink mailbox for contact.winlink.address")
+    if not re.fullmatch(r"[A-Z0-9]{3,10}(-[0-9]{1,2})?", login):
+        raise ValueError("Set notifications.mycall to your Winlink login callsign")
+    if sender != login and (sender in ("TEST", "SYSTEM") or len(sender) > 24 or
+                            not re.fullmatch(r"[A-Z]{3,}(?:-[A-Z0-9]+)?", sender)):
+        raise ValueError("Set tactical_from to your registered tactical name without @winlink.org")
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{2,23}@WINLINK[.]ORG", recipient):
+        raise ValueError("Use a Winlink mailbox for the alert recipient")
     if not re.fullmatch(r"[A-Za-z0-9 ._/-]{1,45}", name):
         raise ValueError("Invalid station name")
     route = mail.get("route", "hamnet")
@@ -50,11 +54,17 @@ def settings(path=CONFIG):
         raise ValueError("Configure 1 to 12 Winlink gateways")
     if route in ("hamnet-first", "cms"):
         gateways.append(("Winlink CMS", "cms"))
-    return dict(sender=sender, recipient=recipient.split("@")[0], name=name, gateways=gateways)
+    return dict(login=login, sender=sender, recipient=recipient.split("@")[0], name=name, gateways=gateways)
 
 
 def submit(cfg, rows):
     name = cfg["name"]
+    recipient = cfg["recipient"]
+    if recipient in (cfg["sender"], "TEST"):
+        if rows:
+            raise ConnectionError("Set notifications.recipient to a separate Winlink mailbox")
+        recipient = "TEST"
+        print("Self-test via TEST@winlink.org. Check the sender inbox in one minute.", flush=True)
     if rows:
         title = rows[0][0] if len(rows) == 1 else f"{len(rows)} requests"
         lines = [f"Browser access requested at {name}.", ""]
@@ -68,10 +78,10 @@ def submit(cfg, rows):
         title = "test"
         lines = ["Test from HAMNET Relay. No approval requested."]
     # The same request batch keeps its MID across gateway changes and retries.
-    identity = [name, cfg["sender"], cfg["recipient"], rows or secrets.token_hex(16)]
+    identity = [name, cfg["login"], cfg["sender"], recipient, rows or secrets.token_hex(16)]
     mid = base64.b32encode(hashlib.sha256(json.dumps(identity).encode()).digest())[:12].decode()
     for call, host in cfg["gateways"]:
-        request = dict(Host=host, From=cfg["sender"], To=cfg["recipient"], MID=mid,
+        request = dict(Host=host, Login=cfg["login"], From=cfg["sender"], To=recipient, MID=mid,
                        Subject=f"Relay {name} - {title}", Body="\n".join(lines))
         try:
             result = subprocess.run(["python3", "/pat_send.py"], input=json.dumps(request),
@@ -83,7 +93,7 @@ def submit(cfg, rows):
             print(f"{call}: {mid} {result.stdout.strip()}", flush=True)
             return
         reason = result.stderr.strip()
-        if reason in {"check Winlink secure login", "Winlink password missing or empty",
+        if reason in {"Tactical password missing", "check Winlink secure login", "Winlink password missing or empty",
                       "Winlink password file unreadable", "Winlink login temporarily blocked",
                       "Winlink password expired", "Winlink server rejected secure login"}:
             raise ConnectionError(f"{call} — {reason}")
@@ -118,6 +128,10 @@ def scan(cfg, requests=REQUESTS, state=STATE, now=None):
 
 
 def run(cfg):
+    if cfg["recipient"] in (cfg["sender"], "TEST"):
+        logging.warning("Approval mail paused. Set notifications.recipient to a separate Winlink mailbox.")
+        while True:
+            time.sleep(3600)
     delay = 10
     while True:
         try:
