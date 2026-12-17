@@ -3,8 +3,45 @@
   const button = document.querySelector("#arm");
   const status = text => { document.querySelector("#state").textContent = text; };
   let ctx, socket, current;
+  const node = id => document.querySelector("#" + id);
+  function observe(s, side, data) {
+    if (data.byteLength !== 320) return;
+    const m = s.levels[side];
+    m.count++;
+    for (const sample of new Int8Array(data)) m.peak = Math.max(m.peak, Math.abs(sample));
+  }
+  async function refresh(s) {
+    if (s !== current) return;
+    for (const [side, m] of Object.entries(s.levels)) {
+      node(side + "-level").value = m.peak;
+      node(side + "-count").textContent = m.count + " packets · peak " + m.peak;
+      m.peak = 0;
+    }
+    node("resume").hidden = ctx.state === "running";
+    const line = "Audio " + ctx.state + " · WebRTC " + s.pc.connectionState;
+    node("transport").textContent = line;
+    if (!s.pc.getStats || s.readingStats) return;
+    s.readingStats = true;
+    try {
+      const stats = await s.pc.getStats();
+      if (s !== current) return;
+      let sent = 0, received = 0;
+      stats.forEach(r => {
+        if ((r.kind || r.mediaType) !== "audio") return;
+        if (r.type === "outbound-rtp") sent += r.packetsSent || 0;
+        if (r.type === "inbound-rtp") received += r.packetsReceived || 0;
+      });
+      node("transport").textContent = line + " · Audio packets to Android " + sent +
+        " · from Android " + received;
+    } catch { /* Some browsers limit stats. Packet meters still work. */ }
+    finally { s.readingStats = false; }
+  }
+  node("resume").onclick = () => ctx?.resume().catch(() => status("Could not resume audio."));
   function end() {
     if (!current) return;
+    clearInterval(current.timer);
+    node("levels").hidden = true;
+    if (current.sink) current.sink.srcObject = null;
     current.pipe.close();
     current.out.stream.getTracks().forEach(t => t.stop());
     current.pc.close();
@@ -31,6 +68,7 @@
       get bufferedAmount() { return socket?.bufferedAmount; },
       send(data) {
         if (current !== s) return;
+        observe(s, "android", data);
         const frame = new Uint8Array(363);
         frame.set(new TextEncoder().encode(key));
         frame.set(new Uint8Array(data), 43);
@@ -38,9 +76,20 @@
       },
     });
     const s = current = {pc, pipe, out, key, pending: []};
+    s.levels = {operator: {count:0, peak:0}, android: {count:0, peak:0}};
+    node("levels").hidden = false;
+    refresh(s);
+    s.timer = setInterval(() => refresh(s), 750);
     s.channel = pc.createDataChannel("input-channel");
     pc.ontrack = ({track}) => {
-      if (s === current && track.kind === "audio") pipe.capture(new MediaStream([track]));
+      if (s !== current || track.kind !== "audio") return;
+      const stream = new MediaStream([track]);
+      // Keep remote WebRTC playout active for Web Audio without local monitoring.
+      s.sink ||= document.createElement("audio");
+      s.sink.muted = true;
+      s.sink.srcObject = stream;
+      s.sink.play().catch(() => {});
+      pipe.capture(stream);
     };
     pc.onicecandidate = ({candidate}) => {
       if (candidate) send(s, {signal: {type: "ice-candidate", candidate: candidate.toJSON()}});
@@ -101,7 +150,13 @@
       };
       let queue = Promise.resolve();
       socket.onmessage = ({data}) => {
-        if (typeof data !== "string") return current?.pipe.play(data);
+        if (typeof data !== "string") {
+          if (current) {
+            observe(current, "operator", data);
+            current.pipe.play(data);
+          }
+          return;
+        }
         const m = JSON.parse(data);
         if (m.start) return start(m.start);
         if (m.end && current?.key === m.end) {

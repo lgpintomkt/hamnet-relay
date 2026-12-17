@@ -122,6 +122,7 @@ async function drawScreen(s, blob) {
       s.active = true;
       video.hidden = true;
       frames.hidden = false;
+      frames.style.cursor = "grab";
       document.body.classList.add("connected");
       $("#live").hidden = false;
       keyboardButton.hidden = false;
@@ -135,37 +136,99 @@ async function drawScreen(s, blob) {
   }
 }
 
-function framePointer(event, action) {
-  const s = current;
-  if (!s?.frames || !s.active) return;
-  if (action === "down" && (!s.voice || s.frameFinger != null)) return;
-  if (action === "tap" && s.voice) return;
-  flushTyping(s);
-  frames.focus?.({preventScroll: true});
+function framePoint(e, clamp = false) {
   const r = frames.getBoundingClientRect();
   const scale = Math.min(r.width / frames.width, r.height / frames.height);
-  const x = (event.clientX - r.left - r.width / 2) / (scale * frames.width) + 0.5;
-  const y = (event.clientY - r.top - r.height / 2) / (scale * frames.height) + 0.5;
-  if (x >= 0 && x < 1 && y >= 0 && y < 1) {
-    if (action === "down") {
-      frames.setPointerCapture(event.pointerId);
-      s.frameFinger = event.pointerId;
-      s.hold = setInterval(() => send(s, {type: "hold"}), 1000);
-    }
-    send(s, { type: "pointer", action, u: Math.floor(x * 65536), v: Math.floor(y * 65536) });
-  }
+  if (!Number.isFinite(scale) || scale <= 0) return;
+  const x = (e.clientX - r.left - r.width / 2) / (scale * frames.width) + 0.5;
+  const y = (e.clientY - r.top - r.height / 2) / (scale * frames.height) + 0.5;
+  if (!clamp && (x < 0 || x >= 1 || y < 0 || y >= 1)) return;
+  const unit = n => Math.max(0, Math.min(65535, Math.floor(n * 65536)));
+  return {u: unit(x), v: unit(y)};
 }
+frames.onpointerdown = e => {
+  const s = current;
+  if (!s?.frames || !s.active || e.button !== 0 || s.frameFinger != null) return;
+  const point = framePoint(e);
+  if (!point) return;
+  e.preventDefault();
+  flushTyping(s);
+  frames.focus({preventScroll: true});
+  frames.setPointerCapture(e.pointerId);
+  s.frameFinger = e.pointerId;
+  s.lastPoint = s.originPoint = point;
+  s.originX = e.clientX;
+  s.originY = e.clientY;
+  s.nextMove = 0;
+  s.gesture = "pending";
+  frames.style.cursor = "grabbing";
+  // A moving finger gets one Android swipe. A stationary press must stay
+  // down until release for PTT, long presses and live dragging.
+  s.pressTimer = setTimeout(() => {
+    if (!valid(s) || s.gesture !== "pending" || s.frameFinger == null) return;
+    s.gesture = "hold";
+    s.hold = setInterval(() => send(s, {type: "hold"}), 1000);
+    send(s, {type: "pointer", action: "down", ...point});
+  }, 160);
+};
+function moveFrame(e, final) {
+  const s = current;
+  if (!s || s.frameFinger !== e.pointerId) return;
+  const point = framePoint(e, true);
+  if (!point || (s.lastPoint.u === point.u && s.lastPoint.v === point.v)) return;
+  if (s.gesture !== "hold") {
+    if (Math.hypot(e.clientX - s.originX, e.clientY - s.originY) >= 6) {
+      clearTimeout(s.pressTimer);
+      s.gesture = "swipe";
+    }
+    s.lastPoint = point;
+    return;
+  }
+  const now = performance.now();
+  if (!final && (now < s.nextMove || s.ws.bufferedAmount > 8192)) return;
+  s.nextMove = now + 120;
+  s.lastPoint = point;
+  send(s, {type: "pointer", action: "move", ...point});
+}
+frames.onpointermove = e => moveFrame(e, false);
 function releaseFrame(s, action = "cancel") {
   if (s?.frameFinger == null) return;
+  clearTimeout(s.pressTimer);
   clearInterval(s.hold);
   s.frameFinger = null;
-  send(s, {type: "pointer", action});
+  frames.style.cursor = "grab";
+  const gesture = s.gesture;
+  s.gesture = null;
+  if (gesture === "hold") send(s, {type: "pointer", action});
+  else if (action === "up" && gesture === "swipe")
+    send(s, {type: "pointer", action: "swipe", ...s.originPoint,
+      endU: s.lastPoint.u, endV: s.lastPoint.v});
+  else if (action === "up") send(s, {type: "pointer", action: "tap", ...s.originPoint});
 }
-frames.onclick = e => framePointer(e, "tap");
-frames.onpointerdown = e => framePointer(e, "down");
 frames.onpointerup = frames.onpointercancel = frames.onlostpointercapture = e => {
-  if (current?.frameFinger === e.pointerId)
-    releaseFrame(current, e.type === "pointerup" ? "up" : "cancel");
+  if (!current || current.frameFinger !== e.pointerId) return;
+  if (e.type === "pointerup") moveFrame(e, true);
+  releaseFrame(current, e.type === "pointerup" ? "up" : "cancel");
+};
+frames.onwheel = e => {
+  const s = current;
+  if (!s?.frames || !s.active || e.ctrlKey || s.frameFinger != null) return;
+  const point = framePoint(e);
+  if (!point) return;
+  e.preventDefault();
+  const now = performance.now();
+  if (now < s.nextWheel) return;
+  const dx = e.deltaX || (e.shiftKey ? e.deltaY : 0);
+  const dy = e.shiftKey ? 0 : e.deltaY;
+  if (!dx && !dy) return;
+  s.nextWheel = now + 350;
+  const horizontal = Math.abs(dx) > Math.abs(dy);
+  const offset = Math.sign(horizontal ? dx : dy) * 9500;
+  const center = Math.max(10500, Math.min(55000, horizontal ? point.u : point.v));
+  flushTyping(s);
+  send(s, {type: "pointer", action: "swipe", ...point, endU: point.u, endV: point.v,
+    ...(horizontal ? {u: center + offset, endU: center - offset}
+                   : {v: center + offset, endV: center - offset})});
 };
 frames.oncontextmenu = e => e.preventDefault();
 
@@ -265,7 +328,7 @@ function startSignal(s) {
           s.frames = true;
           if (m.voice) window.startVoice(s, m.voice);
           else {
-            s.noBridge = operator || !!s.joinMic;
+            s.noBridge = true;
             s.joinMic?.cancel();
             s.joinMic = null;
           }
