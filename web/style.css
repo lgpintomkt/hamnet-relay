@@ -418,6 +418,25 @@ video,
   border: 1px solid #2e4050;
   border-radius: 20px;
 }
+#setup {
+  margin: 18px 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+#setup summary, #install-check a { color: var(--mint); cursor: pointer; }
+#setup #steps { white-space: pre-line; }
+#setup p, #add-app #setup p, #add-app #install-check { margin: 12px 0; }
+#setup #setting:not(:empty) {
+  display: block;
+  background: #070f17;
+  padding: 10px;
+  border-radius: 8px;
+  color: var(--mint);
+  user-select: all;
+}
+#setup #caution { color: #ffce95; }
 #add-app::backdrop {
   background: rgb(3 9 16 / 80%);
 }

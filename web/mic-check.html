@@ -12,13 +12,16 @@
     <img src="/192.png" alt="" width="62" height="62">
     <h1>Mic check</h1>
     <p id="result" role="status">Speak for five seconds. Audio stays on this device.</p>
-    <section id="setup" hidden>
-      <h2 id="method"></h2>
+    <details id="setup" hidden>
+      <summary id="guide-label">Browser settings</summary>
+      <h3 id="method"></h3>
+      <p id="caution" hidden>Use a dedicated test profile. Check the station address with the operator first. This exception grants extra browser privileges over unencrypted HTTP. Traffic can be read or changed in transit.</p>
       <p id="steps"></p>
       <code id="setting"></code>
       <p id="apply"></p>
-      <p id="caution" hidden>Use a dedicated test profile. The exception lets this HTTP site request microphone access. Anyone able to change traffic could alter the page. Remove the exception after testing.</p>
-    </section>
+      <p id="verify"></p>
+      <p id="undo"></p>
+    </details>
     <meter min="0" max="1" value="0" aria-label="Microphone input level"></meter>
     <p><button class="primary">Test microphone</button></p>
     <a href="/">Return to Relay</a>

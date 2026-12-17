@@ -211,12 +211,24 @@
       <div id="add-host"></div>
       <h3 id="add-method"></h3>
       <p id="add-steps"></p>
+      <details id="setup" hidden>
+        <summary id="guide-label">Browser settings</summary>
+        <h3 id="method"></h3>
+        <p id="caution" hidden>Use a dedicated test profile. Check the station address with the operator first. This exception grants extra browser privileges over unencrypted HTTP. Traffic can be read or changed in transit.</p>
+        <p id="steps"></p>
+        <code id="setting"></code>
+        <p id="apply"></p>
+        <p id="verify"></p>
+        <p id="undo"></p>
+      </details>
+      <p id="install-check"><a href="/mic-check.html" target="_blank" rel="noopener">Check microphone in a new tab</a></p>
       <div id="desktop-link" hidden>
         <a id="download-link" class="primary" download="HAMNET Relay.url">Save desktop shortcut</a>
         <p>Save the file to your desktop. It opens in your default browser.</p>
       </div>
       <p id="add-tip"></p>
     </dialog>
+    <script src="/mic-check.js" data-install defer></script>
     <script src="/install.js" defer></script>
     <script src="/access.js" defer></script>
     <script src="/codec.js" defer></script>
