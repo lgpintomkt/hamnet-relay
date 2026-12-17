@@ -43,6 +43,8 @@ function lift(s) {
 function mute(s) {
   if (!s) return;
   releaseFrame(s);
+  s.joinMic?.cancel();
+  s.joinMic = null;
   s.voice?.mute();
   s.track?.stop();
   s.track = null;
@@ -124,6 +126,7 @@ async function drawScreen(s, blob) {
       $("#live").hidden = false;
       keyboardButton.hidden = false;
       frames.focus?.({preventScroll: true});
+      s.voice?.activate();
       if (s.noBridge) notice("Station audio bridge offline. Ask the owner to start it and reconnect.");
     }
     send(s, { type: "frame" });
@@ -261,7 +264,11 @@ function startSignal(s) {
         if (m.display === "png" && tunnel) {
           s.frames = true;
           if (m.voice) window.startVoice(s, m.voice);
-          else if (operator) s.noBridge = true;
+          else {
+            s.noBridge = operator || !!s.joinMic;
+            s.joinMic?.cancel();
+            s.joinMic = null;
+          }
           send(s, { type: "frame" });
         }
         if (m.unchanged && s.frames) send(s, { type: "frame" });
@@ -283,9 +290,10 @@ function startSignal(s) {
       .catch((e) => stop(s, e.message));
   };
 }
-function connect() {
-  if (current) return;
+function connect(mic) {
+  if (current) return mic?.cancel?.();
   const s = (current = { progress: 0, candidates: [], keys: new Set() });
+  if (mic?.cancel) s.joinMic = mic;
   $("#error").textContent = "";
   $("#idle").hidden = true;
   $("#loading").hidden = false;

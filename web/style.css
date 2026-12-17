@@ -500,6 +500,16 @@ video,
   font-size: 16px;
 }
 #callsign { text-transform: uppercase; }
+#join-mic {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 14px auto;
+  font-size: 15px;
+  cursor: pointer;
+}
+#share-mic { width: 18px; height: 18px; accent-color: var(--mint); }
 .requesting .art { display: none; }
 #contacts {
   padding: 18px;
