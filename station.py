@@ -1,13 +1,18 @@
 """One backend per dedicated Cuttlefish device. Only normalized signaling crosses the API."""
 
 import asyncio as a
+import hashlib
+import ipaddress
 import logging
 import os
 import re
+import secrets
+import sys
 from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
 
+import access
 import android
 from android import Problem
 
@@ -21,6 +26,30 @@ if EXTERNAL:
             "PUBLIC_ORIGIN must be an HTTPS origin without a trailing slash"
         )
     ORIGINS.add(EXTERNAL)
+HAMNET = os.getenv("HAMNET_ORIGIN", "")
+if HAMNET:
+    if (not re.fullmatch(r"http://[0-9.]+", HAMNET)
+            or ipaddress.ip_address(HAMNET[7:]) not in ipaddress.ip_network("44.128.0.0/10")):
+        raise SystemExit("HAMNET_ORIGIN must be an HTTP HAMNET IPv4 origin on port 80")
+HAMNET_HOST = os.getenv("HAMNET_HOST", "").lower()
+if HAMNET_HOST and (not HAMNET or not re.fullmatch(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.wg\.hamnet\.cloud", HAMNET_HOST
+)):
+    raise SystemExit("Expected a single assigned hostname under wg.hamnet.cloud")
+
+
+def tunnel_origins():
+    origins = {HAMNET} if HAMNET else set()
+    if HAMNET and HAMNET_HOST:
+        origins.add("http://" + HAMNET_HOST)
+    return origins
+
+
+CONFIG = os.getenv("STATION_CONFIG")
+ACCESS = access.Registry(CONFIG, "/var/lib/relay/owned/access.db") if CONFIG else None
+APPROVALS = Path("/run/relay/owned")
+GUEST_SOCKET = Path("/run/hamnet-relay/guest.sock")
+APPROVAL_SECONDS = 120
 CVD = "https://127.0.0.1:1443"
 busy = a.Lock()
 
@@ -118,6 +147,31 @@ class GuestTouch:
         self.size = None
         self.last = None
 
+    async def swipe(self, data):
+        if self.last:
+            return False
+        start = await self.position(data.get("u"), data.get("v"))
+        end = await self.position(data.get("endU"), data.get("endV"))
+        if not start or not end:
+            return False
+        return await command_ok(
+            f"input touchscreen swipe {start[0]} {start[1]} {end[0]} {end[1]} 220"
+        )
+
+    async def position(self, u, v):
+        if not all(type(n) is int and 0 <= n <= 65535 for n in (u, v)):
+            return None
+        if not self.size:
+            sizes = re.findall(
+                r"(?:Physical|Override) size: (\d+)x(\d+)",
+                await android.shell("wm size", 3),
+            )
+            if not sizes:
+                return None
+            self.size = tuple(map(int, sizes[-1]))
+        w, h = self.size
+        return u * w // 65536, v * h // 65536
+
     async def perform(self, data):
         action = data.get("action")
         if action not in ("tap", "down", "move", "up", "cancel"):
@@ -127,21 +181,12 @@ class GuestTouch:
                 return False
             x, y = self.last
         else:
-            u, v = data.get("u"), data.get("v")
-            if not all(type(n) is int and 0 <= n <= 65535 for n in (u, v)):
-                return False
             if (action == "move") != bool(self.last):
                 return False
-            if not self.size:
-                sizes = re.findall(
-                    r"(?:Physical|Override) size: (\d+)x(\d+)",
-                    await android.shell("wm size", 3),
-                )
-                if not sizes:
-                    return False
-                self.size = tuple(map(int, sizes[-1]))
-            w, h = self.size
-            x, y = u * w // 65536, v * h // 65536
+            point = await self.position(data.get("u"), data.get("v"))
+            if not point:
+                return False
+            x, y = point
         if action == "tap":
             return await command_ok(f"input touchscreen tap {x} {y}")
         if action in ("down", "move"):
@@ -217,9 +262,364 @@ async def signal_loop(ws):
             await touch.release()
 
 
+# The local station tab owns WebRTC. The remote browser can exchange only
+# fixed-size audio frames, never SDP, ICE candidates or arbitrary control.
+bridge = None
+voice = None
+
+
+class Voice:
+    def __init__(self, owner):
+        self.owner = owner
+        self.key = secrets.token_urlsafe(32)
+        self.client = None
+        self.ready = False
+
+    async def close(self):
+        global voice
+        if voice is self:
+            voice = None
+        if self.client:
+            await self.client.close()
+        if not self.owner.closed:
+            await self.owner.send_json({"end": self.key})
+
+
+async def operator_voice(req):
+    current = voice
+    if (not via_tunnel(req) or req.headers.get("Origin") != "http://" + req.host
+            or not current or current.client):
+        raise web.HTTPForbidden()
+    ws = web.WebSocketResponse(heartbeat=15, max_msg_size=512, compress=False)
+    await ws.prepare(req)
+    try:
+        try:
+            msg = await ws.receive(timeout=5)
+        except TimeoutError:
+            return ws
+        if (msg.type != WSMsgType.TEXT or current is not voice or current.client
+                or msg.data != current.key):
+            return ws
+        current.client = ws
+        if current.ready:
+            await ws.send_str("ready")
+        async for message in ws:
+            if current is not voice or message.type != WSMsgType.BINARY or len(message.data) != 320:
+                break
+            if current.ready:
+                await current.owner.send_bytes(message.data)
+    finally:
+        if current.client is ws:
+            current.client = None
+        await ws.close()
+    return ws
+
+
+async def station_bridge(req):
+    global bridge
+    if (via_tunnel(req) or req.host not in ("localhost:9443", "127.0.0.1:9443")
+            or req.headers.get("Origin") != "http://" + req.host or bridge is not None):
+        raise web.HTTPForbidden()
+    ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=131072)
+    bridge = ws
+    try:
+        await ws.prepare(req)
+        async for message in ws:
+            current = voice
+            if not current or current.owner is not ws:
+                continue
+            if message.type == WSMsgType.BINARY:
+                if (len(message.data) == 363 and message.data.startswith(current.key.encode())
+                        and current.ready and current.client):
+                    try:
+                        await current.client.send_bytes(message.data[43:])
+                    except ConnectionError:
+                        pass
+                continue
+            if message.type != WSMsgType.TEXT:
+                break
+            data = message.json()
+            if data.get("session") != current.key:
+                continue
+            if data.get("ready"):
+                current.ready = True
+                if current.client:
+                    await current.client.send_str("ready")
+            elif data.get("failed"):
+                await current.close()
+            elif "signal" in data and hasattr(current, "forward"):
+                await current.forward(data["signal"])
+    finally:
+        bridge = None
+        if voice and voice.owner is ws:
+            await voice.close()
+    return ws
+
+
+async def voice_peer(current):
+    class Signals:
+        async def send_json(self, data):
+            if current is voice:
+                await current.owner.send_json({"session": current.key, **data})
+
+    try:
+        async with ClientSession(connector=TCPConnector(ssl=False), trust_env=False) as http:
+            current.forward, read = await connect_cvd(http, Signals())
+            if current is voice:
+                await current.owner.send_json({"start": current.key})
+                await read()
+    except Exception as exc:
+        logging.warning("Audio bridge ended (%s)", type(exc).__name__)
+    finally:
+        if current is voice:
+            await current.close()
+
+
+# Physical and mobile keyboard input on the approved HAMNET display only.
+DISPLAY_KEYS = {
+    "Backspace": "KEYCODE_DEL", "Delete": "KEYCODE_FORWARD_DEL",
+    "Enter": "KEYCODE_ENTER", "Tab": "KEYCODE_TAB", "Escape": "KEYCODE_ESCAPE",
+    "Home": "KEYCODE_MOVE_HOME", "End": "KEYCODE_MOVE_END",
+    **{"Arrow" + d.title(): "KEYCODE_DPAD_" + d for d in ("UP", "DOWN", "LEFT", "RIGHT")},
+}
+
+
+async def display_keyboard(data):
+    key, text = data.get("key"), data.get("text")
+    try:
+        if isinstance(key, str) and text is None:
+            if key == "Previous":
+                return await navigate("PREV")
+            if key == "SelectAll":
+                return await command_ok("input keycombination KEYCODE_CTRL_LEFT KEYCODE_A")
+            if key in DISPLAY_KEYS:
+                return await command_ok("input keyevent " + DISPLAY_KEYS[key])
+        if key is None and isinstance(text, str) and re.fullmatch(r"[ -~]{1,128}", text):
+            # Android input text treats %s as a space. Keep literal %s in separate
+            # arguments. Only octal digits from the browser reach the shell.
+            parts = re.split(r"(?<=%)(?=s)", text)
+            if len(parts) > 8:
+                return False
+            for part in parts:
+                encoded = "".join("\\%03o" % ord(ch) for ch in part)
+                if not await command_ok("input text \"$(printf '" + encoded + "')\""):
+                    return False
+            return True
+    except (TimeoutError, OSError, Problem, a.IncompleteReadError):
+        pass
+    return False
+
+
+async def screen_loop(ws):
+    """Attach audio only for the lifetime of an approved screen session."""
+    async def notify(text):
+        await ws.send_json({"stage": text})
+
+    await a.wait_for(android.prepare(notify), 60)
+    await notify("Loading Android display")
+    global voice
+    current = Voice(bridge) if bridge and not bridge.closed else None
+    voice = current
+    task = a.create_task(voice_peer(current)) if current else None
+    touch = GuestTouch()
+    try:
+        await ws.send_json({"display": "png", "voice": current.key if current else None})
+        await screen_commands(ws, touch)
+    finally:
+        if task:
+            task.cancel()
+        try:
+            await touch.release()
+        finally:
+            if task:
+                await a.gather(task, return_exceptions=True)
+                if voice is current:
+                    await current.close()
+
+
+async def screen_commands(ws, touch):
+    # Keep release events responsive even when ADB capture or RF is slow.
+    frame_requested = a.Event()
+    clock = a.get_running_loop()
+
+    async def frames():
+        previous = None
+        earliest = 0
+        while True:
+            await frame_requested.wait()
+            await a.sleep(max(0, earliest - clock.time()))
+            earliest = clock.time() + 1
+            frame = await android.screen_png()
+            digest = hashlib.sha256(frame).digest()
+            frame_requested.clear()
+            if digest == previous:
+                await ws.send_json({"unchanged": True})
+            else:
+                await ws.send_bytes(frame)
+                previous = digest
+
+    async def commands():
+        deadline = 0
+        while True:
+            if touch.last and clock.time() >= deadline:
+                await touch.release()
+            try:
+                message = await ws.receive(timeout=max(0.01, deadline - clock.time()) if touch.last else 45)
+            except TimeoutError:
+                if not touch.last:
+                    return
+                await touch.release()
+                continue
+            if message.type != WSMsgType.TEXT:
+                return
+            data = message.json()
+            kind = data.get("type")
+            if kind == "stop":
+                return
+            if kind == "frame":
+                frame_requested.set()
+            elif kind == "hold":
+                if touch.last:
+                    deadline = clock.time() + 4
+            elif kind == "pointer" and data.get("action") in ("tap", "down", "move", "up", "cancel", "swipe"):
+                if data["action"] == "swipe":
+                    ok = await touch.swipe(data)
+                else:
+                    ok = await touch.perform(data)
+                if ok and data["action"] in ("down", "move"):
+                    deadline = clock.time() + 4
+                await ws.send_json({"pointerOK": ok})
+            elif kind == "keyboard":
+                await ws.send_json({"keyboardOK": await display_keyboard(data)})
+            elif kind == "back":
+                await android.shell("input keyevent KEYCODE_BACK")
+            else:
+                raise Problem("Unsupported display command. Reload the page.")
+
+    await race(commands(), frames())
+
+
+async def fresh_session(ws, *, remote=False):
+    await ws.send_json({"stage": "Starting a fresh Android device"})
+    try:
+        reader, writer = await a.open_unix_connection(str(GUEST_SOCKET))
+    except OSError as exc:
+        raise Problem("Fresh Android is unavailable. Check the guest manager.") from exc
+
+    async def boot():
+        if await a.wait_for(reader.readline(), 240) != b"READY\n":
+            raise Problem("Could not start a fresh Android device.")
+        return True
+
+    async def monitor():
+        await reader.read(1)
+        raise Problem("Android guest manager disconnected.")
+
+    try:
+        # Process heartbeat pongs and cancellation while the VM boots. Only
+        # one coroutine may read the browser socket at a time.
+        startup = a.create_task(boot())
+        browser = a.create_task(ws.receive())
+        try:
+            await a.wait((startup, browser), return_when=a.FIRST_COMPLETED)
+        finally:
+            browser.cancel()
+            startup.cancel()
+            await a.gather(browser, startup, return_exceptions=True)
+        if browser.cancelled() and startup.result():
+            display = screen_loop if remote else signal_loop
+            await race(display(ws), monitor())
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+def via_tunnel(req):
+    return req.headers.get("X-Relay-Port") == "8081"
+
+
+def approve(code):
+    if not re.fullmatch(r"[0-9]{10}", code):
+        raise SystemExit("Expected the ten digits shown in the browser")
+    try:
+        (APPROVALS / ("pending-" + code)).rename(APPROVALS / ("approved-" + code))
+    except FileNotFoundError:
+        raise SystemExit("Unknown or expired request") from None
+
+
+async def authorize(ws):
+    # Approval belongs to this socket. No HTTP endpoint can grant it.
+    if len(list(APPROVALS.glob("pending-*"))) >= 8:
+        raise Problem("Too many pending requests. Try again later.")
+    code = f"{secrets.randbelow(10**10):010d}"
+    pending = APPROVALS / ("pending-" + code)
+    approved = APPROVALS / ("approved-" + code)
+    if approved.exists():
+        raise Problem("Please reconnect for a new code.")
+    pending.touch(exist_ok=False)
+    try:
+        await ws.send_json({"approval": code, "expires": APPROVAL_SECONDS})
+        async with a.timeout(APPROVAL_SECONDS):
+            while not approved.exists():
+                await a.sleep(0.5)
+    except TimeoutError:
+        raise Problem("Approval expired. Request a new session.") from None
+    finally:
+        pending.unlink(missing_ok=True)
+        approved.unlink(missing_ok=True)
+
+
+async def remote_session(ws):
+    # Read pongs and disconnects while waiting. A pending visitor cannot
+    # reserve the station or send input before the local owner approves.
+    waiting = a.create_task(authorize(ws))
+    browser = a.create_task(ws.receive())
+    try:
+        await a.wait((waiting, browser), return_when=a.FIRST_COMPLETED)
+    finally:
+        waiting.cancel()
+        browser.cancel()
+        await a.gather(waiting, browser, return_exceptions=True)
+    if not browser.cancelled():
+        return
+    waiting.result()
+    if busy.locked():
+        raise Problem("Station in use. Try again later.")
+    async with busy:
+        await fresh_session(ws, remote=True)
+
+
+async def browser_access(req):
+    if not via_tunnel(req) or ACCESS is None:
+        if req.method == "GET":
+            return web.json_response({"enabled": False})
+        raise web.HTTPForbidden()
+    token = req.cookies.get(access.COOKIE, "")
+    if req.method == "GET":
+        return web.json_response({"enabled": True, **ACCESS.public, **ACCESS.state(token)})
+    if req.headers.get("Origin") != "http://" + req.host or req.content_type != "application/json":
+        raise web.HTTPForbidden()
+    if req.path == "/access/forget":
+        ACCESS.forget(token)
+        response = web.json_response({"status": "new"})
+        response.del_cookie(access.COOKIE)
+        return response
+    try:
+        data = await req.json()
+        token, state = ACCESS.request(token, data.get("callsign") if isinstance(data, dict) else None)
+    except ValueError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+    response = web.json_response(state)
+    response.set_cookie(access.COOKIE, token, httponly=True, samesite="Strict",
+                        path="/", max_age=400 * 86400)
+    return response
+
+
 async def station(request):
     origin = request.headers.get("Origin", "")
-    if origin not in ORIGINS or origin.split("://")[-1] != request.host:
+    remote = via_tunnel(request)
+    allowed = tunnel_origins() if remote else ORIGINS
+    if origin not in allowed or origin.split("://")[-1] != request.host:
         raise web.HTTPForbidden()
     ws = web.WebSocketResponse(heartbeat=50, max_msg_size=131072, compress=False)
     if busy.locked():
@@ -229,31 +629,45 @@ async def station(request):
         )
         await ws.close()
         return ws
-    async with busy:
-        await ws.prepare(request)
-        try:
-            await signal_loop(ws)
-        except Exception as exc:
-            logging.warning("Session ended (%s)", type(exc).__name__)
-            if isinstance(exc, Problem):
-                msg = str(exc)
-            elif isinstance(exc, TimeoutError):
-                msg = "The station took too long to respond. Check Android and retry."
-            else:
-                msg = "Cannot reach the Android stream. Check Cuttlefish and the device ID."
-            if not ws.closed:
-                try:
-                    await ws.send_json({"error": msg})
-                except ConnectionError:
-                    pass
-        finally:
-            await ws.close()
+    await ws.prepare(request)
+    try:
+        if remote and ACCESS is None:
+            await remote_session(ws)
+        elif busy.locked():
+            raise Problem("Station in use. Try again later.")
+        else:
+            async with busy:
+                if remote:
+                    state = ACCESS.state(request.cookies.get(access.COOKIE, ""), consume=True)
+                    if state["status"] != "approved":
+                        raise Problem("Request approval before connecting.")
+                    await fresh_session(ws, remote=True)
+                else:
+                    await fresh_session(ws)
+    except Exception as exc:
+        logging.warning("Session ended (%s)", type(exc).__name__)
+        if isinstance(exc, Problem):
+            msg = str(exc)
+        elif isinstance(exc, TimeoutError):
+            msg = "The station took too long to respond. Check Android and retry."
+        else:
+            msg = "Cannot reach the Android stream. Check Cuttlefish and the device ID."
+        if not ws.closed:
+            try:
+                await ws.send_json({"error": msg})
+            except ConnectionError:
+                pass
+    finally:
+        await ws.close()
     return ws
 
 
 @web.middleware
 async def protect(req, handler):
-    if req.host not in {o.split("://")[-1] for o in ORIGINS}:
+    if via_tunnel(req):
+        if "http://" + req.host not in tunnel_origins():
+            raise web.HTTPForbidden()
+    elif req.host not in {o.split("://")[-1] for o in ORIGINS}:
         raise web.HTTPForbidden()
     response = await handler(req)
     if not response.prepared:
@@ -281,19 +695,47 @@ async def status(req):
     return web.json_response({"busy": busy.locked()})
 
 
+async def health(req):
+    # Opening the lease socket would itself start a guest.
+    return web.json_response({"http": "ok", "busy": busy.locked(),
+                              "guest_socket": GUEST_SOCKET.is_socket(),
+                              "approval_required": via_tunnel(req)})
+
+
 def build():
     if not re.fullmatch(r"[A-Za-z0-9_-]+", DEVICE):
         raise ValueError("Invalid CVD_ID")
     app = web.Application(middlewares=[protect])
     app.router.add_get("/", index)
     app.router.add_get("/status", status)
+    app.router.add_get("/health", health)
+    app.router.add_get("/access", browser_access)
+    app.router.add_post("/access/request", browser_access)
+    app.router.add_post("/access/forget", browser_access)
+    app.router.add_get("/bridge", station_bridge)
+    app.router.add_get("/voice", operator_voice)
     app.router.add_get("/session", station)
     app.router.add_static("/", ROOT)
     return app
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and ACCESS is not None:
+        try:
+            print(ACCESS.command(sys.argv[1:]))
+        except ValueError as exc:
+            sys.exit(str(exc))
+        sys.exit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "approve":
+        approve(sys.argv[2])
+        print("Approved one WebDV request")
+        sys.exit(0)
+    if len(sys.argv) > 1:
+        sys.exit("Start the HAMNET profile to manage authorizations")
     os.umask(0o007)
+    for pattern in ("pending-*", "approved-*"):
+        for stale in APPROVALS.glob(pattern):
+            stale.unlink(missing_ok=True)
     web.run_app(
         build(),
         path="/run/relay/owned/app.sock",

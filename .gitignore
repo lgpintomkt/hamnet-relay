@@ -22,3 +22,5 @@ config/
 build/
 *.conf
 !nginx.conf
+compose.override.yaml
+/station.toml

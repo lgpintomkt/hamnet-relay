@@ -1,0 +1,96 @@
+"use strict";
+(() => {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const remote = location.protocol === "http:" &&
+    !["localhost", "127.0.0.1"].includes(location.hostname);
+  const firefox = /Firefox\//.test(ua) && !/Android/.test(ua);
+  const chromium = /Chrome\/|Edg\//.test(ua);
+  const ready = window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
+    window.AudioWorkletNode && window.AudioContext && "audioWorklet" in AudioContext.prototype;
+  const node = id => document.querySelector("#" + id);
+  const set = (id, value) => { node(id).textContent = value; };
+  const inDialog = document.currentScript?.hasAttribute("data-install");
+  const guide = node("setup");
+  guide.hidden = !remote && (inDialog || !!ready);
+  guide.open = !ready && !inDialog;
+  set("guide-label", window.isSecureContext ? "Review browser settings" : "Set up this browser");
+  if (ios) {
+    set("method", "iPhone or iPad");
+    set("steps", "Safari has no equivalent station exception. Adding Relay to the Home Screen does not enable HTTP microphone access.");
+  } else if (remote && (firefox || chromium)) {
+    node("caution").hidden = false;
+    set("method", firefox ? "Firefox desktop" : "Chromium browser");
+    if (firefox) {
+      set("steps", "1. Open a new tab, type about:config and press Enter. Accept the warning.\n2. Search for dom.securecontext.allowlist. Edit the existing string, keeping any other entries. Add a comma if the list already contains a hostname.\n3. Append only this hostname, without http:// or a trailing slash.");
+      set("setting", location.hostname);
+      set("apply", "4. Save with the checkmark. Restart Firefox and reopen this station using that hostname.");
+      set("undo", "To undo, remove only this hostname from dom.securecontext.allowlist and restart Firefox.");
+    } else {
+      const flags = /Edg\//.test(ua) ? "edge://flags" : "chrome://flags";
+      set("steps", "1. In a new tab type " + flags + "/#unsafely-treat-insecure-origin-as-secure\n2. Find “Insecure origins treated as secure”. If missing, this browser may not support the exception.\n3. Keep existing entries and add only this origin, separated by a comma.");
+      set("setting", location.origin);
+      set("apply", "4. Choose Enabled and relaunch the browser. Reopen this station.");
+      set("undo", "To undo, remove this origin from the flag. Restore Default if the list is empty, then relaunch.");
+    }
+    set("verify", "5. For voice, open Microphone setup and choose Test microphone. Allow access when asked. For installation, choose Install app in Relay. The browser decides whether to offer installation.");
+  } else {
+    set("method", "Browser support");
+    set("steps", "Relay needs microphone capture and AudioWorklet. Try an up-to-date desktop Firefox profile with HAMNET access.");
+  }
+  if (inDialog) return;
+  const meter = document.querySelector("meter");
+  const button = document.querySelector("button");
+  const result = text => set("result", text);
+  if (!ready) {
+    button.hidden = meter.hidden = true;
+    result(window.isSecureContext ? "The browser trusts this page but an audio feature is missing." :
+      "This browser has not enabled microphone access for this station.");
+    return;
+  }
+  let active;
+  function stop(message) {
+    if (!active) return;
+    clearTimeout(active.timer);
+    active.stream?.getTracks().forEach(track => track.stop());
+    active.pipe?.close();
+    active.ctx.close();
+    active = null;
+    meter.value = 0;
+    button.textContent = "Test microphone";
+    result(message);
+  }
+  button.onclick = async () => {
+    if (active) return stop("Stopped.");
+    const ctx = new AudioContext();
+    const test = active = {ctx};
+    let peak = 0, count = 0;
+    button.textContent = "Stop";
+    try {
+      await ctx.resume();
+      await ctx.audioWorklet.addModule("/codec.js");
+      if (test !== active) return;
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+      if (test !== active) return stream.getTracks().forEach(track => track.stop());
+      test.stream = stream;
+      test.pipe = window.voicePipe(ctx, ctx.destination, {
+        readyState: 1, bufferedAmount: 0,
+        send(data) {
+          const samples = new Int8Array(data);
+          meter.value = Math.max(...samples.map(Math.abs)) / 127;
+          peak = Math.max(peak, meter.value);
+          count++;
+        },
+      });
+      test.pipe.capture(stream);
+      result("Speak now…");
+      test.timer = setTimeout(() => stop(!count ? "No audio frames received." :
+        peak > 0.18 ? "Input detected. Microphone stopped." : "Very quiet. Check your selected microphone."), 5000);
+    } catch (e) {
+      if (test === active) stop("Check browser permission and audio input · " + e.name);
+    }
+  };
+  document.onvisibilitychange = () => { if (document.hidden) stop("Stopped."); };
+  window.onpagehide = () => stop("Stopped.");
+})();

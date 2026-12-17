@@ -1,0 +1,19 @@
+[[contact.winlink.gateways]]
+callsign = "DB0BT"
+host = "44.149.130.136"
+port = 8772
+
+[[contact.winlink.gateways]]
+callsign = "DM0CR"
+host = "44.149.130.40"
+port = 8772
+
+[[contact.winlink.gateways]]
+callsign = "DM0BT"
+host = "44.149.130.164"
+port = 8772
+
+[[contact.winlink.gateways]]
+callsign = "DB0EDQ"
+host = "44.149.177.226"
+port = 8772

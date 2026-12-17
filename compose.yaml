@@ -2,7 +2,7 @@ name: relay-pwa
 services:
   backend:
     build: .
-    network_mode: "container:${ANDROID_CONTAINER:-relay-android}"
+    # Publish only the configured WebRTC media range via a station override.
     environment:
       CVD_ID: "${CVD_ID:-cvd_1-1-1}"
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
@@ -12,6 +12,7 @@ services:
     read_only: true
     volumes:
       - socket:/run/relay
+      - /run/hamnet-relay:/run/hamnet-relay:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/relay/owned/app.sock')"]
       interval: 5s

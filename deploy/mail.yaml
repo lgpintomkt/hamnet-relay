@@ -1,0 +1,25 @@
+services:
+  alerts:
+    profiles: [notifications]
+    build: ./deploy/mail
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=32m,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    volumes:
+      - authorizations:/requests:ro
+      - ./station.toml:/etc/relay.toml:ro
+      - /run/relay-winlink:/link:ro
+      - /etc/hamnet-relay/winlink:/credentials:ro
+      - winlink_state:/var/lib/relay-mail
+    logging:
+      options:
+        max-size: "2m"
+        max-file: "3"
+volumes:
+  authorizations:
+  winlink_state:
