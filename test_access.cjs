@@ -15,7 +15,7 @@ test("contact choices, pending reload, approval and explicit connect", async () 
     body: { classList: { toggle() {} } },
   };
   const window = {};
-  let status = "new", starts = 0, poll;
+  let status = "new", starts = 0, poll, automatic = false;
   async function fetch(url, options) {
     if (url === "/access/request") {
       assert.equal(JSON.parse(options.body).callsign, "CT1ABC");
@@ -23,10 +23,12 @@ test("contact choices, pending reload, approval and explicit connect", async () 
     }
     if (url === "/access/forget") status = "new";
     return { ok: true, json: async () => ({
-      enabled: true, status, callsign: "CT1ABC", expires: 2000000000,
+      enabled: true, automatic_alerts: automatic, status, callsign: "CT1ABC", expires: 2000000000,
       code: status === "pending" ? "00123456" : null,
       station: { name: "CR7CKE-2", operator: "CR7CKE" },
       contact: {
+        echolink: {callsign: "CQ0ULR"},
+        rf: [{name: "Serra da Estrela", callsign: "CQ0VSE", frequency: "145.600 MHz"}],
         hamnet_voip: { extension: "237370235232", voice: true, text: true },
         winlink: { address: "CR7CKE@winlink.org", hamnet: true, show_instructions: true,
           gateways: [{ callsign: "DB0BT", host: "44.149.130.136", port: 8772 }] },
@@ -60,4 +62,12 @@ test("contact choices, pending reload, approval and explicit connect", async () 
   assert.equal(starts, 1);
   await elements["forget-browser"].onclick();
   assert.equal(elements["call-label"].hidden, false);
+  automatic = true;
+  await elements.connect.onclick();
+  const panel = JSON.stringify(elements.contacts.children);
+  assert.match(panel, /EchoLink · CQ0ULR/);
+  assert.match(panel, /Serra da Estrela · CQ0VSE/);
+  assert.match(panel, /No email is needed/);
+  assert.match(panel, /Send a Winlink follow-up/);
+  assert.match(panel, /237370235232/);
 });

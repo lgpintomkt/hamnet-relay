@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export ANDROID_IMAGE=hamnet-relay-clean:wsl
-export COMPOSE_FILE=compose.yaml:deploy/wsl/media.yaml
+export COMPOSE_FILE=compose.yaml:deploy/wsl/media.yaml:deploy/mail.yaml
 export CVD_ID=cvd_1-1-1
 if [[ -n ${SUDO_USER:-} ]]; then operator_home=$(getent passwd "$SUDO_USER" | cut -d: -f6); fi
 export RELAY_APK="${RELAY_APK:-${operator_home:-$HOME}/hamnet-relay/apk/qsoone.apk}"
@@ -19,6 +19,10 @@ if ip.ip_address(sys.argv[1]) not in ip.ip_network("44.128.0.0/10"):
     if [[ ! -f station.toml ]]; then
         echo "Copy station.toml.example to station.toml and check the operator contact details." >&2
         exit 1
+    fi
+    mail_mode=$(python3 deploy/mail/alerts.py check)
+    if [[ $mail_mode == on ]]; then
+        export COMPOSE_PROFILES=notifications
     fi
     export HAMNET_ORIGIN="http://$ip"
     export COMPOSE_FILE="$COMPOSE_FILE:deploy/hamnet.yaml"
@@ -40,12 +44,21 @@ case "${1:-}" in
     fi
     exec bash start.sh
     ;;
+  mail-test)
+    exec docker compose --profile notifications exec -T alerts python3 /alerts.py test
+    ;;
+  mail-queue)
+    exec docker compose --profile notifications exec -T alerts postqueue -p
+    ;;
+  mail-logs)
+    exec docker compose --profile notifications logs --tail=80 alerts
+    ;;
   pending|users|approve|reject|extend|revoke)
     exec docker compose exec -T backend python station.py "$@"
     ;;
   stop)
     python3 guest_manager.py --cleanup
-    docker compose down
+    docker compose --profile notifications down
     ;;
-  *) echo "Use sudo bash wsl.sh build, start, hamnet IP [hostname], pending, users, approve CODE [duration], reject CODE, extend CALL duration, revoke CALL or stop" >&2; exit 2 ;;
+  *) echo "Use sudo bash wsl.sh build, start, hamnet IP [hostname], mail-test, mail-queue, mail-logs, pending, users, approve CODE [duration], reject CODE, extend CALL duration, revoke CALL or stop" >&2; exit 2 ;;
 esac

@@ -12,6 +12,9 @@ extension = "237370235232"
 voice = true
 text = true
 
+[contact.echolink]
+callsign = "CQ0ULR"
+
 [contact.winlink]
 address = "CR7CKE@winlink.org"
 hf = true
@@ -53,3 +56,10 @@ remember_browser = true
 default_duration = "30d"
 request_expiry = "24h"
 max_devices = 3
+
+# Direct delivery from the station's Internet connection. Check docs/winlink.md.
+# The recipient comes from contact.winlink.address.
+[notifications]
+enabled = false
+hostname = ""
+sender = ""

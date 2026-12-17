@@ -32,11 +32,17 @@ window.stationAccess = function (connect) {
     };
   }
 
-  function contacts({ station, contact, callsign, code, expires }) {
+  function contacts({ station, contact, callsign, code, expires, automatic_alerts }) {
     panel.replaceChildren();
     add("strong", code);
-    add("p", "Confirm this code and your callsign with " + station.operator +
-      " before " + new Date(expires * 1000).toLocaleString() +
+    if (automatic_alerts) {
+      add("p", "Relay automatically requests approval from " + station.operator +
+        " via Winlink. No email is needed from you.");
+      add("p", "For faster review, share your callsign and code by VoIP, RF or EchoLink.");
+    } else {
+      add("p", "Contact " + station.operator + " with your callsign and this code.");
+    }
+    add("p", "Valid until " + new Date(expires * 1000).toLocaleString() +
       ". You can close this page and return in the same browser.");
     const phone = contact.hamnet_voip;
     if (phone && (phone.voice || phone.text)) {
@@ -45,29 +51,36 @@ window.stationAccess = function (connect) {
       add("span", phone.extension);
       copyButton("Copy extension", phone.extension);
     }
+    for (const rf of contact.rf || []) {
+      add("h2", "RF · " + rf.name + " · " + rf.callsign);
+      add("p", [rf.frequency, rf.mode, rf.offset, rf.ctcss && "CTCSS " + rf.ctcss].filter(Boolean).join(" · "));
+    }
+    if (contact.echolink?.callsign)
+      add("h2", "EchoLink · " + contact.echolink.callsign);
     const subject = "//WL2K HAMNET Relay - Access Request";
     const message = "Hello " + station.operator + ", this is " + callsign +
       ". Please approve my browser for " + station.name + ". Request code " + code + ". 73";
+    copyButton("Copy request message", message);
     const mail = contact.winlink;
+    let target = panel;
+    if (automatic_alerts && mail?.address) {
+      target = add("details", "");
+      add("summary", "Send a Winlink follow-up", target);
+    }
     if (mail?.address) {
-      add("h2", "Winlink" + (mail.hf ? " · HF" : "") + (mail.hamnet ? " · HAMNET" : ""));
-      const link = add("a", mail.address);
+      add("h2", "Winlink" + (mail.hf ? " · HF" : "") + (mail.hamnet ? " · HAMNET" : ""), target);
+      const link = add("a", mail.address, target);
       link.href = "mailto:" + mail.address + "?subject=" + encodeURIComponent(subject) +
         "&body=" + encodeURIComponent(message);
-      add("p", "The address opens your default mail app. For Winlink Express, copy the message and send it from there.");
+      add("p", "The address opens your default mail app. For Winlink Express, copy the message and send it from there.", target);
     }
-    copyButton("Copy request message", message);
     if (mail?.hamnet && mail.show_instructions) {
-      const details = add("details", "");
+      const details = add("details", "", target);
       add("summary", "Winlink Express over HAMNET", details);
       add("p", "Create a Winlink message to " + mail.address + ". Paste your request, post it to the Outbox and select Telnet Post Office → Open Session → Add server.", details);
       for (const gateway of mail.gateways || [])
         add("div", gateway.callsign + " · " + gateway.host + ":" + gateway.port, details);
       add("p", "Choose a reachable server and start the session to exchange mail.", details);
-    }
-    for (const rf of contact.rf || []) {
-      add("h2", rf.name + " · " + rf.callsign);
-      add("p", [rf.frequency, rf.mode, rf.offset, rf.ctcss && "CTCSS " + rf.ctcss].filter(Boolean).join(" · "));
     }
   }
 
