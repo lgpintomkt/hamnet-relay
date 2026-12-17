@@ -2,6 +2,35 @@
 
 Relay submits pending access requests to a Winlink RMS Telnet Post Office. It uses Winlink B2F on TCP 8772 and a native callsign recipient. The operator does not have to send a message. The website keeps the approval code, HAMNET VoIP, RF and EchoLink contacts. The owner still verifies and approves each new browser.
 
+## Tactical sender for station alerts
+
+Register a [Winlink tactical address](https://winlink.org/content/tactical_addresses)
+under your callsign in Winlink Express, protect it with a password and confirm
+it is active. Use only a name you control. The following example submits
+through CR7CKE and addresses mail from WEBDV-CR7CKE to CR7CKE.
+
+```toml
+[notifications]
+enabled = true
+mycall = "CR7CKE"
+tactical_from = "WEBDV-CR7CKE"
+recipient = "CR7CKE@winlink.org"
+route = "cms"
+```
+
+Save the tactical password with `sudo bash wsl.sh mail-tactical-login WEBDV-CR7CKE`.
+This leaves the primary login from `mail-login` unchanged. The tactical password
+is stored separately outside the checkout. Pat opens its send-only session
+with the primary callsign and includes the tactical address as an auxiliary.
+The public contact stays unchanged. If recipient is omitted the public
+Winlink contact is used. Without tactical_from the primary login is the sender.
+
+Restart Relay and run `sudo bash wsl.sh mail-test`. Confirm the actual From
+address and receipt in the personal mailbox. CMS acceptance alone does not
+confirm delivery. Winlink [blocks self-delivery](https://winlink.org/content/how_send_message_yourself).
+When the message sender and recipient are identical, real alerts are paused
+and tests use the TEST echo service. Never use TEST for approval notices.
+
 ## Delivery options
 
 Set route in [notifications]. All three options use TCP 8772. No SMTP server or domain is needed. The isolated sender asks the WSL manager to make the connection.

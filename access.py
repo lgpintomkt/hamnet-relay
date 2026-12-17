@@ -41,7 +41,11 @@ class Registry:
         self.public = {"station": config["station"], "contact": config.get("contact", {})}
         # Gateways are backend delivery routes, not instructions for applicants.
         self.public["contact"].get("winlink", {}).pop("gateways", None)
-        self.public["automatic_alerts"] = config.get("notifications", {}).get("enabled") is True
+        mail = config.get("notifications", {})
+        contact = self.public["contact"].get("winlink", {})
+        target = mail.get("recipient", contact.get("address", "")).strip().upper().split("@")[0]
+        self.public["automatic_alerts"] = (mail.get("enabled") is True and
+                                           target not in ("", "TEST", mail.get("tactical_from", mail.get("mycall", "")).strip().upper()))
         settings = config["authorization"]
         if settings["mode"] != "manual" or settings["require_callsign"] is not True:
             raise ValueError("Only manual approval with a callsign is supported")
