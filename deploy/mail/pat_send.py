@@ -18,30 +18,25 @@ class Failure(Exception):
 
 def prepare(root, request, password):
     call = request["From"]
-    env = dict(PATH=os.environ["PATH"], HOME=str(root), TMPDIR=str(root))
+    mid = request["MID"]
+    if not re.fullmatch("[A-Z2-7]{12}", mid):
+        raise Failure("invalid MID")
+    env = dict(PATH=os.environ["PATH"], HOME=str(root), TMPDIR=str(root),
+               XDG_CONFIG_HOME=str(root), XDG_STATE_HOME=str(root), XDG_DATA_HOME=str(root))
+    result = subprocess.run(["relay-outbox"], input=json.dumps(request), text=True,
+                            cwd=root, env=env, capture_output=True, timeout=12)
+    if result.returncode:
+        raise Failure({2: "invalid alert address or MID", 3: "invalid Winlink message",
+                       4: "Pat mailbox write failed", 5: "Pat mailbox verification failed"}
+                      .get(result.returncode, "outbox helper failed"))
+    box = root / "mail" / call
+    filename = mid + ".b2f"
+    if not (box / "out" / filename).is_file():
+        raise Failure("Pat outbox file missing")
     config = root / "config.json"
     config.write_text(json.dumps(dict(mycall=call, secure_login_password=password,
                                       version_reporting_disabled=True)))
     command = ["pat", "--config", str(config), "--mbox", str(root / "mail")]
-    result = subprocess.run(command + ["compose", "--subject", request["Subject"], request["To"]],
-                            input=request["Body"] + "\n", text=True, cwd=root, env=env,
-                            capture_output=True, timeout=12)
-    box = root / "mail" / call
-    files = list((box / "out").glob("*.b2f"))
-    if result.returncode or len(files) != 1:
-        raise Failure("Pat compose failed")
-    # Keep one MID across retries, even when switching post offices.
-    src = files[0]
-    mid = request["MID"]
-    if not re.fullmatch("[A-Z2-7]{12}", mid):
-        raise Failure("invalid MID")
-    data, count = re.subn(rb"(?im)^mid:[ \t]*[^\r\n]+", b"Mid: " + mid.encode(),
-                          src.read_bytes(), count=1)
-    if count != 1:
-        raise Failure("missing MID")
-    src.write_bytes(data)
-    filename = mid + ".b2f"
-    src.rename(src.with_name(filename))
     return command, env, box / "sent" / filename
 
 

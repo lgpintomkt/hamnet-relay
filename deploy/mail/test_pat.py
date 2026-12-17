@@ -1,4 +1,5 @@
-"""Offline checks. Docker also exercises the actual Pat compose command."""
+"""Offline checks. Docker also exercises the Pat mailbox writer and reader."""
+import os
 import shutil
 import tempfile
 import unittest
@@ -38,7 +39,10 @@ class PatTests(unittest.TestCase):
             self.assertNotIn("secret", str(kw["env"]))
             out = kw["cwd"] / "mail/CR7CKE/out"
             out.mkdir(parents=True)
-            (out / "old.b2f").write_bytes(b"Mid: old\r\n\r\nMid: body")
+            self.assertEqual(args, ["relay-outbox"])
+            self.assertNotIn("secret", kw["input"])
+            self.assertFalse((kw["cwd"] / "config.json").exists())
+            (out / "ABCDEF234567.b2f").write_bytes(b"Mid: ABCDEF234567\r\n\r\nMid: body")
             return sender.subprocess.CompletedProcess(args, 0)
         with tempfile.TemporaryDirectory() as d, patch.object(sender.subprocess, "run", fake_compose):
             _, _, sent = sender.prepare(Path(d), REQUEST, "secret")
@@ -46,10 +50,25 @@ class PatTests(unittest.TestCase):
             self.assertEqual((sent.parent.parent / "out" / sent.name).read_bytes(),
                              b"Mid: ABCDEF234567\r\n\r\nMid: body")
 
-    @unittest.skipUnless(shutil.which("pat"), "Pat is installed in the alerts image")
+    def test_outbox_errors(self):
+        for code, reason in [(2, "address"), (3, "message"), (4, "write"), (5, "verification"),
+                             (0, "missing")]:
+            with tempfile.TemporaryDirectory() as d, patch.object(sender.subprocess, "run") as run:
+                run.return_value.returncode = code
+                with self.assertRaisesRegex(sender.Failure, reason):
+                    sender.prepare(Path(d), REQUEST, "secret")
+
+    @unittest.skipUnless(os.getenv("RELAY_IMAGE_TEST") or shutil.which("relay-outbox"),
+                         "Requires the alerts image")
     def test_real_offline_compose(self):
         with tempfile.TemporaryDirectory() as d:
-            _, _, sent = sender.prepare(Path(d), REQUEST, "dummy")
+            cmd, env, sent = sender.prepare(Path(d), REQUEST, "dummy")
+            # Verify that real Pat loads this isolated configuration without dialing.
+            probe = sender.subprocess.run(cmd + ["--send-only", "env"], cwd=d, env=env,
+                                          capture_output=True, text=True, timeout=12)
+            self.assertEqual(probe.returncode, 0, probe.stderr + probe.stdout)
+            self.assertIn('PAT_MYCALL="CR7CKE"', probe.stdout)
+            self.assertIn(f'PAT_MAILBOX_PATH="{d}/mail"', probe.stdout)
             self.assertTrue((sent.parent.parent / "out" / sent.name).is_file())
             self.assertFalse(sent.exists())
 
