@@ -30,8 +30,30 @@ class PatTests(unittest.TestCase):
                 sender.Reply().feed(line + b"\r")
 
     def test_no_password(self):
-        with self.assertRaisesRegex(sender.Failure, "secure login"):
+        with self.assertRaisesRegex(sender.Failure, "missing or empty"):
             sender.send(REQUEST, "")
+
+    def test_notice_does_not_abort_exchange(self):
+        r = sender.Reply()
+        r.feed(b";PQ: 12345678\r*** Password recovery reminder\r")
+        self.assertEqual(r.status, "login notice without proposal response")
+        r.feed(b"FS +\r")
+        self.assertEqual(r.status, "accepted")
+
+    def test_rejection_does_not_leak_server_text(self):
+        r = sender.Reply()
+        r.feed(b"*** Secure log")
+        with self.assertRaisesRegex(sender.Failure, "^Winlink server rejected secure login$"):
+            r.feed(b"in failed for PRIVATE DETAILS\r")
+
+    def test_password_sources(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "password"
+            self.assertEqual(sender.read_password(path), "")
+            path.write_bytes(b"MixedCase\r\n")
+            self.assertEqual(sender.read_password(path), "MixedCase")
+            with self.assertRaisesRegex(sender.Failure, "unreadable"):
+                sender.read_password(Path(d))
 
     def test_stable_id(self):
         def fake_compose(args, **kw):

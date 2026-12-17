@@ -51,17 +51,19 @@ case "${1:-}" in
     ;;
   mail-login)
     install -d -m 0750 -g 10001 /etc/hamnet-relay/winlink
-    read -r -s -p "Winlink secure login password (empty to remove): " secret
+    IFS= read -r -s -p "Winlink secure login password (empty to remove): " secret
     echo
     path=/etc/hamnet-relay/winlink/password
     if [[ -z $secret ]]; then
         rm -f "$path"
+        echo "Winlink password removed."
     else
         file=$(mktemp /etc/hamnet-relay/winlink/.secret.XXXXXX)
         printf '%s' "$secret" > "$file"
         chgrp 10001 "$file"
         chmod 0640 "$file"
         mv "$file" "$path"
+        echo "Winlink password saved. CMS has not verified it yet."
     fi
     unset secret
     ;;
