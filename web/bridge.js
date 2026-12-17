@@ -2,7 +2,8 @@
 (() => {
   const button = document.querySelector("#arm");
   const status = text => { document.querySelector("#state").textContent = text; };
-  let ctx, socket, current;
+  const automatic = location.hash === "#automatic";
+  let ctx, socket, current, heartbeat;
   const node = id => document.querySelector("#" + id);
   function observe(s, side, data) {
     if (data.byteLength !== 320) return;
@@ -12,6 +13,11 @@
   }
   async function refresh(s) {
     if (s !== current) return;
+    const levels = {
+      mic: s.levels.operator.count, micPeak: s.levels.operator.peak,
+      output: s.levels.android.count, outputPeak: s.levels.android.peak,
+    };
+    if (automatic) send(s, {levels: {...levels, tx: s.tx || 0, rx: s.rx || 0}});
     for (const [side, m] of Object.entries(s.levels)) {
       node(side + "-level").value = m.peak;
       node(side + "-count").textContent = m.count + " packets · peak " + m.peak;
@@ -31,6 +37,7 @@
         if (r.type === "outbound-rtp") sent += r.packetsSent || 0;
         if (r.type === "inbound-rtp") received += r.packetsReceived || 0;
       });
+      s.tx = sent; s.rx = received;
       node("transport").textContent = line + " · Audio packets to Android " + sent +
         " · from Android " + received;
     } catch { /* Some browsers limit stats. Packet meters still work. */ }
@@ -144,6 +151,14 @@
       socket = new WebSocket("ws://" + location.host + "/bridge");
       socket.binaryType = "arraybuffer";
       socket.onopen = () => {
+        if (automatic) {
+          const beat = () => {
+            if (socket?.readyState === 1 && ctx?.state === "running")
+              socket.send(JSON.stringify({heartbeat: true}));
+          };
+          beat();
+          heartbeat = setInterval(beat, 2000);
+        }
         status("Ready · Waiting for a remote session");
         button.textContent = "Stop audio bridge";
         button.disabled = false;
@@ -169,6 +184,8 @@
         }
       };
       socket.onclose = () => {
+        clearInterval(heartbeat);
+        if (automatic) setTimeout(() => location.reload(), 2000);
         end();
         ctx.close();
         socket = null;
@@ -182,4 +199,5 @@
       button.disabled = false;
     }
   };
+  if (automatic) button.onclick();
 })();

@@ -1,0 +1,26 @@
+services:
+  audio:
+    profiles: [station_audio]
+    build: ./deploy/audio
+    network_mode: service:browser
+    depends_on:
+      browser:
+        condition: service_started
+    init: true
+    restart: unless-stopped
+    user: "10002:10002"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    shm_size: 256m
+    tmpfs:
+      - /tmp:mode=1777,size=256m,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "python3", "/run_audio.py", "check"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    logging:
+      options:
+        max-size: "2m"
+        max-file: "2"
