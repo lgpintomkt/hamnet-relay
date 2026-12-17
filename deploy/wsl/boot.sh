@@ -21,6 +21,9 @@ for i in {1..120}; do
         echo install > /run/relay-step
         "$adb" -s "$serial" install /relay.apk
         "$adb" -s "$serial" shell pm path com.qsoone.qso_one | grep -q '^package:'
+        # Only the disposable guest. The browser asks the operator separately.
+        "$adb" -s "$serial" shell pm grant com.qsoone.qso_one android.permission.RECORD_AUDIO ||
+            echo "QSO One may need microphone permission in Android" >&2
         echo ready > /run/relay-step
         touch /run/relay-installed
         wait "$services"

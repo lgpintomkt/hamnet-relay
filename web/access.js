@@ -73,6 +73,8 @@ window.stationAccess = function (connect) {
     get("station-name").textContent = [station.name, station.location, station.municipality, station.country].filter(Boolean).join(" · ");
     get("call-label").hidden = !fresh;
     main.hidden = pending;
+    const mic = get("join-mic");
+    if (mic) mic.hidden = status !== "approved" || !window.canShareMic?.();
     main.firstChild.textContent = fresh ? "Request access " : "Connect ";
     forget.hidden = fresh;
     forget.textContent = pending ? "Cancel request" : "Forget this browser";
@@ -97,9 +99,14 @@ window.stationAccess = function (connect) {
   async function update(action) {
     if (working) return;
     working = true;
+    // Keep the browser gesture for audio while rechecking access.
+    let mic;
     clearTimeout(timer);
     main.disabled = forget.disabled = true;
     try {
+      if (action === "connect" && status === "approved" &&
+          get("share-mic")?.checked && window.canShareMic?.())
+        mic = window.prepareMic();
       if (action === "request" || action === "forget") {
         const response = await fetch("/access/" + action, {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -121,11 +128,15 @@ window.stationAccess = function (connect) {
       render(data);
       if (action === "request" && status === "new")
         intro.textContent = "Allow cookies for this station and try again.";
-      if (action === "connect" && status === "approved") connect();
+      if (action === "connect" && status === "approved") {
+        connect(mic);
+        mic = null;
+      }
     } catch {
       intro.textContent = "Cannot check access. Retrying…";
       timer = setTimeout(() => update(), 10000);
     } finally {
+      mic?.cancel();
       working = false;
       main.disabled = forget.disabled = false;
     }
