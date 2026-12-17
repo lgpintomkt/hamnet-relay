@@ -51,7 +51,7 @@ A secure login failure stops that attempt. Set the sender's Winlink password loc
    The supplied DB0ZAV address 44.225.81.188 is outside the configured HAMNET route and is rejected. Do not expand AllowedIPs. Contact the gateway operator for a current routed address.
 
 4. No account password is needed for an unchallenged exchange. If a Winlink secure-login challenge is required, use `sudo bash wsl.sh mail-login` on the station. It reads a hidden password into /etc/hamnet-relay/winlink/password outside the checkout. An empty value removes it. Only a challenge response is sent for secure login. The generic Telnet service string is separate. Use only trusted gateways, as this transport does not authenticate the gateway cryptographically.
-5. Start the manager from the updated checkout. The build runs Go tests including an in-memory B2F transfer before starting the sender.
+5. Start the manager from the updated checkout. The image builds Pat v0.17.0 and checks offline message composition. Pat runs with --send-only through a container-local connection to the station gateway. Each attempt uses a temporary mailbox and config in memory. Winlink Express can still collect your incoming mail.
 
    ```bash
    sudo bash wsl.sh hamnet 44.148.209.191 cr7cke-2.wg.hamnet.cloud

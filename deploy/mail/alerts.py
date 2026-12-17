@@ -74,7 +74,7 @@ def submit(cfg, rows):
         request = dict(Host=host, From=cfg["sender"], To=cfg["recipient"], MID=mid,
                        Subject=f"Relay {name} - {title}", Body="\n".join(lines))
         try:
-            result = subprocess.run(["/usr/local/bin/b2send"], input=json.dumps(request),
+            result = subprocess.run(["python3", "/pat_send.py"], input=json.dumps(request),
                                     text=True, capture_output=True, timeout=105)
         except subprocess.TimeoutExpired:
             logging.warning("%s timed out", call)
@@ -84,7 +84,10 @@ def submit(cfg, rows):
             return
         if "check Winlink secure login" in result.stderr:
             raise ConnectionError("Check Winlink secure login")
-        logging.warning("%s did not acknowledge the alert", call)
+        reason = result.stderr.strip()
+        if not re.fullmatch(r"[a-zA-Z ]{1,60}", reason):
+            reason = "sender failed"
+        logging.warning("%s did not acknowledge the alert (%s)", call, reason)
     raise ConnectionError("No configured Winlink route acknowledged the alert")
 
 
