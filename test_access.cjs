@@ -27,7 +27,7 @@ test("contact choices, pending reload, approval and explicit connect", async () 
       code: status === "pending" ? "00123456" : null,
       station: { name: "CR7CKE-2", operator: "CR7CKE" },
       contact: {
-        echolink: {callsign: "CQ0ULR"},
+        echolink: {callsign: "CQ0USE"},
         rf: [{name: "Serra da Estrela", callsign: "CQ0VSE", frequency: "145.600 MHz"}],
         hamnet_voip: { extension: "237370235232", voice: true, text: true },
         winlink: { address: "CR7CKE@winlink.org", hamnet: true, show_instructions: true,
@@ -65,7 +65,7 @@ test("contact choices, pending reload, approval and explicit connect", async () 
   automatic = true;
   await elements.connect.onclick();
   const panel = JSON.stringify(elements.contacts.children);
-  assert.match(panel, /EchoLink · CQ0ULR/);
+  assert.match(panel, /EchoLink · CQ0USE/);
   assert.match(panel, /Serra da Estrela · CQ0VSE/);
   assert.match(panel, /No email is needed/);
   assert.match(panel, /Send a Winlink follow-up/);
