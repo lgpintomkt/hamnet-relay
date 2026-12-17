@@ -6,6 +6,14 @@
 
 The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay.
 
+#### Operational Status
+
+This service is currently operational and running on HAMNET at:
+
+**http://cr7cke-2.wg.hamnet.cloud/**
+
+> **Note:** This host is only accessible from within the **HAMNET** network. You must be connected either via a local **RF access point** or an active **HAMNET VPN tunnel** to reach it.
+
 > [!IMPORTANT]
 > Each accepted PWA connection starts a disposable Android guest. The station requires a trusted clean image and a host guest manager. Use the [deployment guide](docs/station.md) to configure authenticated HTTPS and test isolation before granting access.
 
