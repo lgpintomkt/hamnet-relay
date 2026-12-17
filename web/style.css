@@ -500,3 +500,6 @@ video,
 #contacts details { margin-top: 12px; }
 #contacts textarea { height: 110px; }
 #forget-browser { margin-top: 14px; background: transparent; }
+
+main a { color: var(--mint); }
+main meter { width: 90%; height: 24px; }

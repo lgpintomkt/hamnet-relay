@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay · Microphone check</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/192.png">
+</head>
+<body>
+  <main>
+    <img src="/192.png" alt="" width="62" height="62">
+    <h1>Mic check</h1>
+    <p id="result" role="status">Speak for five seconds. Audio stays on this device.</p>
+    <meter min="0" max="1" value="0" aria-label="Microphone input level"></meter>
+    <p><button class="primary">Test microphone</button></p>
+    <a href="/">Return to Relay</a>
+  </main>
+  <script src="/codec.js"></script>
+  <script src="/mic-check.js"></script>
+</body>
+</html>

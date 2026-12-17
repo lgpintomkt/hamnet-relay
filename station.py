@@ -246,43 +246,201 @@ async def signal_loop(ws):
             await touch.release()
 
 
+# The local station tab owns WebRTC. The remote browser can exchange only
+# fixed-size audio frames, never SDP, ICE candidates or arbitrary control.
+bridge = None
+voice = None
+
+
+class Voice:
+    def __init__(self, owner):
+        self.owner = owner
+        self.key = secrets.token_urlsafe(32)
+        self.client = None
+        self.ready = False
+
+    async def close(self):
+        global voice
+        if voice is self:
+            voice = None
+        if self.client:
+            await self.client.close()
+        if not self.owner.closed:
+            await self.owner.send_json({"end": self.key})
+
+
+async def operator_voice(req):
+    current = voice
+    if (not via_tunnel(req) or req.headers.get("Origin") != "http://" + req.host
+            or not current or current.client):
+        raise web.HTTPForbidden()
+    ws = web.WebSocketResponse(heartbeat=15, max_msg_size=512, compress=False)
+    await ws.prepare(req)
+    try:
+        try:
+            msg = await ws.receive(timeout=5)
+        except TimeoutError:
+            return ws
+        if (msg.type != WSMsgType.TEXT or current is not voice or current.client
+                or msg.data != current.key):
+            return ws
+        current.client = ws
+        if current.ready:
+            await ws.send_str("ready")
+        async for message in ws:
+            if current is not voice or message.type != WSMsgType.BINARY or len(message.data) != 320:
+                break
+            if current.ready:
+                await current.owner.send_bytes(message.data)
+    finally:
+        if current.client is ws:
+            current.client = None
+        await ws.close()
+    return ws
+
+
+async def station_bridge(req):
+    global bridge
+    if (via_tunnel(req) or req.host not in ("localhost:9443", "127.0.0.1:9443")
+            or req.headers.get("Origin") != "http://" + req.host or bridge is not None):
+        raise web.HTTPForbidden()
+    ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=131072)
+    bridge = ws
+    try:
+        await ws.prepare(req)
+        async for message in ws:
+            current = voice
+            if not current or current.owner is not ws:
+                continue
+            if message.type == WSMsgType.BINARY:
+                if (len(message.data) == 363 and message.data.startswith(current.key.encode())
+                        and current.ready and current.client):
+                    try:
+                        await current.client.send_bytes(message.data[43:])
+                    except ConnectionError:
+                        pass
+                continue
+            if message.type != WSMsgType.TEXT:
+                break
+            data = message.json()
+            if data.get("session") != current.key:
+                continue
+            if data.get("ready"):
+                current.ready = True
+                if current.client:
+                    await current.client.send_str("ready")
+            elif data.get("failed"):
+                await current.close()
+            elif "signal" in data and hasattr(current, "forward"):
+                await current.forward(data["signal"])
+    finally:
+        bridge = None
+        if voice and voice.owner is ws:
+            await voice.close()
+    return ws
+
+
+async def voice_peer(current):
+    class Signals:
+        async def send_json(self, data):
+            if current is voice:
+                await current.owner.send_json({"session": current.key, **data})
+
+    try:
+        async with ClientSession(connector=TCPConnector(ssl=False), trust_env=False) as http:
+            current.forward, read = await connect_cvd(http, Signals())
+            if current is voice:
+                await current.owner.send_json({"start": current.key})
+                await read()
+    except Exception as exc:
+        logging.warning("Audio bridge ended (%s)", type(exc).__name__)
+    finally:
+        if current is voice:
+            await current.close()
+
+
 async def screen_loop(ws):
-    """Use only the approved WebSocket for remote display and fixed tap commands."""
+    """Attach audio only for the lifetime of an approved screen session."""
     async def notify(text):
         await ws.send_json({"stage": text})
 
     await a.wait_for(android.prepare(notify), 60)
     await notify("Loading Android display")
-    await ws.send_json({"display": "png"})
+    global voice
+    current = Voice(bridge) if bridge and not bridge.closed else None
+    voice = current
+    task = a.create_task(voice_peer(current)) if current else None
     touch = GuestTouch()
-    previous = None
+    try:
+        await ws.send_json({"display": "png", "voice": current.key if current else None})
+        await screen_commands(ws, touch)
+    finally:
+        if task:
+            task.cancel()
+        try:
+            await touch.release()
+        finally:
+            if task:
+                await a.gather(task, return_exceptions=True)
+                if voice is current:
+                    await current.close()
+
+
+async def screen_commands(ws, touch):
+    # Keep release events responsive even when ADB capture or RF is slow.
+    frame_requested = a.Event()
     clock = a.get_running_loop()
-    earliest = 0
-    while True:
-        message = await ws.receive(timeout=45)
-        if message.type != WSMsgType.TEXT:
-            return
-        data = message.json()
-        kind = data.get("type")
-        if kind == "stop":
-            return
-        if kind == "frame":
-            # Never queue a stream of screenshots for a slow RF client.
+
+    async def frames():
+        previous = None
+        earliest = 0
+        while True:
+            await frame_requested.wait()
             await a.sleep(max(0, earliest - clock.time()))
             earliest = clock.time() + 1
             frame = await android.screen_png()
             digest = hashlib.sha256(frame).digest()
+            frame_requested.clear()
             if digest == previous:
                 await ws.send_json({"unchanged": True})
             else:
                 await ws.send_bytes(frame)
                 previous = digest
-        elif kind == "pointer" and data.get("action") == "tap":
-            await ws.send_json({"pointerOK": await touch.perform(data)})
-        elif kind == "back":
-            await android.shell("input keyevent KEYCODE_BACK")
-        else:
-            raise Problem("Unsupported display command. Reload the page.")
+
+    async def commands():
+        deadline = 0
+        while True:
+            if touch.last and clock.time() >= deadline:
+                await touch.release()
+            try:
+                message = await ws.receive(timeout=max(0.01, deadline - clock.time()) if touch.last else 45)
+            except TimeoutError:
+                if not touch.last:
+                    return
+                await touch.release()
+                continue
+            if message.type != WSMsgType.TEXT:
+                return
+            data = message.json()
+            kind = data.get("type")
+            if kind == "stop":
+                return
+            if kind == "frame":
+                frame_requested.set()
+            elif kind == "hold":
+                if touch.last:
+                    deadline = clock.time() + 4
+            elif kind == "pointer" and data.get("action") in ("tap", "down", "up", "cancel"):
+                ok = await touch.perform(data)
+                if ok and data["action"] == "down":
+                    deadline = clock.time() + 4
+                await ws.send_json({"pointerOK": ok})
+            elif kind == "back":
+                await android.shell("input keyevent KEYCODE_BACK")
+            else:
+                raise Problem("Unsupported display command. Reload the page.")
+
+    await race(commands(), frames())
 
 
 async def fresh_session(ws, *, remote=False):
@@ -498,6 +656,8 @@ def build():
     app.router.add_get("/access", browser_access)
     app.router.add_post("/access/request", browser_access)
     app.router.add_post("/access/forget", browser_access)
+    app.router.add_get("/bridge", station_bridge)
+    app.router.add_get("/voice", operator_voice)
     app.router.add_get("/session", station)
     app.router.add_static("/", ROOT)
     return app
