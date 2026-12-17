@@ -14,9 +14,15 @@ Relay still uses HTTP port 80 on HAMNET. Audio travels on a second plain WebSock
    ```
 2. Keep the dedicated WireProxy running as usual. On the station PC open [Station audio](http://localhost:9443/bridge.html) in a browser with working local Cuttlefish WebRTC. Select **Start audio bridge** before the remote operator connects. Leave this tab running and exempt it from sleep. No local microphone permission is needed. Opening the normal localhost homepage would start a separate guest.
 3. Verify the requesting operator independently and approve the helper's new browser code in another WSL terminal with `sudo bash wsl.sh pending` and `sudo bash wsl.sh approve 01234567` using the actual code. The bridge should show **Connected to Android**. It returns to waiting on disconnect. Restart it after restarting the backend.
-4. Operators who connect directly over HAMNET HTTP can listen when the bridge is active. The microphone needs the local helper. Without the bridge, the screen and tap controls remain available.
+4. Operators who connect directly over HAMNET HTTP can listen when the bridge is active. Use the browser check below to determine whether the optional helper is needed. Without the bridge, the screen and tap controls remain available.
 
 ## Remote operator
+
+### Browser-only access
+
+Start the station bridge as above. Open the HAMNET station directly and choose **Set up microphone** or **Test microphone** before connecting. The check runs locally for five seconds and does not start Android. Desktop Firefox with a hostname exception has been confirmed by the operator on CR7CKE-2. The browser still needs permission. Exceptions do not encrypt HTTP or authenticate the station. Use an isolated test profile and remove the exception after testing. No helper is needed if the check works. Connect, enable audio and select **Mic off** to start sharing. Use QSO One's PTT.
+
+### Optional helper
 
 The helper runs on the same device as the microphone. Extract the operator ZIP or use the repository root. It needs Python 3.9 or later and no additional packages. This build targets CR7CKE-2 and its dedicated IPv4 address. For another deployment edit HOST and ADDRESS in operator_voice.py before distributing the helper.
 

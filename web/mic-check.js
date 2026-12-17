@@ -3,6 +3,38 @@
   const meter = document.querySelector("meter");
   const button = document.querySelector("button");
   const result = text => { document.querySelector("#result").textContent = text; };
+  const ready = window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
+    window.AudioWorkletNode && window.AudioContext && "audioWorklet" in AudioContext.prototype;
+  if (!ready) {
+    const set = (id, value) => { document.querySelector("#" + id).textContent = value; };
+    document.querySelector("#setup").hidden = false;
+    button.hidden = meter.hidden = true;
+    const ua = navigator.userAgent;
+    const ios = /iPhone|iPad|iPod/.test(ua) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    result("Live microphone input is unavailable in this browser configuration.");
+    if (ios) {
+      set("method", "iPhone or iPad");
+      set("steps", "You can still listen and control Android. For live microphone input, try desktop Firefox.");
+    } else if (!window.isSecureContext && /Firefox\//.test(ua) && !/Android/.test(ua)) {
+      document.querySelector("#caution").hidden = false;
+      set("method", "Firefox desktop");
+      set("steps", "Open about:config in a new tab. Find dom.securecontext.allowlist and add this hostname to the comma-separated list. Keep any existing entries.");
+      set("setting", location.hostname);
+      set("apply", "Restart Firefox and return to this page using the same hostname.");
+    } else if (!window.isSecureContext && /Chrome\//.test(ua)) {
+      document.querySelector("#caution").hidden = false;
+      set("method", "Chromium browser");
+      const flags = /Edg\//.test(ua) ? "edge://flags" : "chrome://flags";
+      set("steps", "If available, open " + flags + "/#unsafely-treat-insecure-origin-as-secure and add only this station origin to the list.");
+      set("setting", location.origin);
+      set("apply", "Enable the setting, relaunch and return to this page. If unavailable, try desktop Firefox.");
+    } else {
+      set("method", "Browser support");
+      set("steps", "Relay needs microphone capture and AudioWorklet. Try an up-to-date desktop Firefox profile with HAMNET access.");
+    }
+    return;
+  }
   let active;
   function stop(message) {
     if (!active) return;

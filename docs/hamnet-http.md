@@ -27,7 +27,7 @@ In Firefox on another HAMNET connection, compare [hostname health](http://cr7cke
 
 ## Display and controls
 
-After approval, the HAMNET profile sends an Android screen image over the existing WebSocket, then updates at most once per second. It skips unchanged images, keeps only a digest for comparison, and writes no screenshots to disk. RF bandwidth depends on display size and activity. Test with taps, the Android on-screen keyboard and Back. Disconnect to release the guest. For optional two-way audio and press-and-hold controls see [WebDV voice](voice.md). Direct HTTP pages cannot capture microphone input. Swipe gestures and full-motion video remain unavailable in this profile. Localhost and HTTPS retain WebRTC. If a browser blocks local playback, choose **Start video**.
+After approval, the HAMNET profile sends an Android screen image over the existing WebSocket, then updates at most once per second. It skips unchanged images, keeps only a digest for comparison, and writes no screenshots to disk. RF bandwidth depends on display size and activity. Test with taps, the Android on-screen keyboard and Back. Disconnect to release the guest. For optional two-way audio and press-and-hold controls see [WebDV voice](voice.md). Use the microphone setup link to check browser support. Ordinary HTTP origins require a browser exception for capture. Full-motion video remains unavailable in this profile. Localhost and HTTPS retain WebRTC. If a browser blocks local playback, choose **Start video**.
 
 ## Browser access
 
