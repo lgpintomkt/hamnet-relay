@@ -13,7 +13,7 @@ voice = true
 text = true
 
 [contact.echolink]
-callsign = "CQ0ULR"
+callsign = "CQ0USE"
 
 [contact.winlink]
 address = "CR7CKE@winlink.org"

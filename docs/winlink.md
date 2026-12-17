@@ -10,7 +10,7 @@ Stop the existing manager with Ctrl+C, run `sudo bash wsl.sh stop` and edit the 
 
 ```toml
 [contact.echolink]
-callsign = "CQ0ULR"
+callsign = "CQ0USE"
 
 [notifications]
 enabled = true
