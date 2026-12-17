@@ -4,7 +4,42 @@
 
 **An installable web client for a remote QSO One station.** Open Relay in a browser to see the Android display, operate QSO One with touch or a keyboard, and send microphone audio to the station.
 
-The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay.
+The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay. This is the first ever **WebDV** system. It was built around **QSO One** today with the architecture to support additional platforms in the future.
+
+## What is WebDV?
+
+We use the term **WebDV** (Web-based Digital Voice) to describe a way of operating an amateur radio digital voice station remotely. The station runs the digital voice software. The operator uses a browser to listen, speak and control it. This functions as the digital counterpart to WebSDR, differing in that it enables remote control of a digital station rather than an analog station managed via digital software.
+
+For example, a radio club can host a QSO One WebDV station on HAMNET, accessible over the RF backbone or a VPN tunnel. Using a 2.4 GHz, 5 GHz, or 6 GHz link, any ham operator can log in and connect to almost any major digital voice mode—AllStarLink, EchoLink, IAX Direct, DMR, System Fusion (YSF/FCS), D-STAR, P25, M17, and NXDN—plus QSO One’s Beacon rooms and remote HF SDR receivers.
+
+## How HAMNET Relay implements WebDV
+
+HAMNET Relay is a self-hosted implementation of WebDV. **QSO One is the first supported digital voice system.** We plan to support other systems in the future.
+
+- **Station owners** run Relay and QSO One on their own server. They manage user access, authentication, network routing, and Internet connectivity for QSO One.
+- **Operators** connect to the station over HAMNET using a desktop browser or the **installable Progressive Web App (PWA)**, which can be added installed on any Android or iOS smartphone for a native-like experience. Relay streams the station's display and audio to the client while sending microphone audio and controls back to the station.
+- **Dedicated single-operator sessions.** Each station serves one operator at a time—Relay spins up a fresh Android guest instance for each accepted connection and tears it down when the session ends.
+
+### Roadmap: Relay Lite
+
+Future releases will introduce **Relay Lite**, a dedicated native Android application designed to simplify operation on PoC radios and other streamlined PTT devices without needing a full remote screen interface.
+
+#### Operational Status
+
+This service is currently operational and running on HAMNET at:
+
+**http://cr7cke-2.wg.hamnet.cloud/**
+
+> **Note:** This host is only accessible from within the **HAMNET** network. You must be connected either via a local **RF access point** or an active **HAMNET VPN tunnel** to reach it.
+
+This WebDV system is hosted at a site designed for communications resilience, with:
+
+- **Primary Internet:** Starlink low Earth orbit (LEO) satellite connectivity.
+- **Backup Internet:** LTE cellular connectivity.
+- **Uninterruptible power supply (UPS):** short-term power continuity during outages and generator startup.
+- **Power generator:** backup electricity for extended grid failures.
+
+The combination of independent Internet access technologies and layered backup power provides a high degree of resilience, including during major infrastructure disruptions and catastrophic events. Continued operation still depends on equipment, fuel, and the availability of the operationals during a crisis. Hence why multiple relay sites on HAMNET could greatly improve the resilience of this service.
 
 > [!IMPORTANT]
 > Each accepted PWA connection starts a disposable Android guest. The station requires a trusted clean image and a host guest manager. Use the [deployment guide](docs/station.md) to configure authenticated HTTPS and test isolation before granting access.
@@ -57,6 +92,21 @@ The Python service checks the guest and coordinates one active session. The brow
 - [Session server](station.py) handles WebSocket signaling and input. [Android control](android.py) contains the ADB client and onboarding logic.
 
 Run `python3 -m unittest -v` from the checkout with Python 3.11+ and aiohttp installed. The host manager tests run outside the backend image. The tests cover access checks, session exclusivity, onboarding, navigation, touch mapping and the ADB wire protocol. They use simulated peers. Verify audio, video and input with a real guest separately.
+
+## Maintainer and contact
+
+The HAMNET Relay is developed and maintained by **Luís Pinto (CR7CKE)**.
+
+| Contact | Details |
+| --- | --- |
+| Name | Luís Pinto |
+| Callsign | CR7CKE |
+| Winlink Email | cr7cke@winlink.org |
+| DMR ID | `2680920` |
+| Personal HAMNET VoIP extension | `237370235232` | 
+| Personal HOIP extension | `400785` |
+
+For technical questions, feedback, interoperability testing or assistance with deploying an independent bridge, contact the maintainer via HAMNET VoIP, HOIP, Winlink or open an issue in this repository.
 
 ## License
 
