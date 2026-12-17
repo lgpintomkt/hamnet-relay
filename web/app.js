@@ -3,7 +3,8 @@ const $ = (s) => document.querySelector(s),
   video = $("video"),
   frames = $("#frames"),
   audio = $("audio");
-const tunnel = location.protocol === "http:" &&
+const operator = document.documentElement?.dataset?.operator === "voice";
+const tunnel = operator || location.protocol === "http:" &&
   !["localhost", "127.0.0.1"].includes(location.hostname);
 let current, toastTimer;
 function clock() {
@@ -11,7 +12,7 @@ function clock() {
 }
 clock();
 setInterval(clock, 1000);
-if ("serviceWorker" in navigator)
+if (!operator && "serviceWorker" in navigator)
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 function valid(s) {
   return current === s;
@@ -41,6 +42,8 @@ function lift(s) {
 }
 function mute(s) {
   if (!s) return;
+  releaseFrame(s);
+  s.voice?.mute();
   s.track?.stop();
   s.track = null;
   if (s.sender) s.sender.replaceTrack(null).catch(() => {});
@@ -60,6 +63,7 @@ function stop(s, msg = "") {
   lift(s);
   releaseKeys(s);
   mute(s);
+  s.voice?.close();
   send(s, { type: "stop" });
   s.pc?.close();
   s.ws?.close();
@@ -114,6 +118,7 @@ async function drawScreen(s, blob) {
       frames.hidden = false;
       document.body.classList.add("connected");
       $("#live").hidden = false;
+      if (s.noBridge) notice("Station audio bridge offline. Ask the owner to start it and reconnect.");
     }
     send(s, { type: "frame" });
   } finally {
@@ -121,16 +126,37 @@ async function drawScreen(s, blob) {
   }
 }
 
-frames.onclick = (event) => {
+function framePointer(event, action) {
   const s = current;
   if (!s?.frames || !s.active) return;
+  if (action === "down" && (!s.voice || s.frameFinger != null)) return;
+  if (action === "tap" && s.voice) return;
   const r = frames.getBoundingClientRect();
   const scale = Math.min(r.width / frames.width, r.height / frames.height);
   const x = (event.clientX - r.left - r.width / 2) / (scale * frames.width) + 0.5;
   const y = (event.clientY - r.top - r.height / 2) / (scale * frames.height) + 0.5;
-  if (x >= 0 && x < 1 && y >= 0 && y < 1)
-    send(s, { type: "pointer", action: "tap", u: Math.floor(x * 65536), v: Math.floor(y * 65536) });
+  if (x >= 0 && x < 1 && y >= 0 && y < 1) {
+    if (action === "down") {
+      frames.setPointerCapture(event.pointerId);
+      s.frameFinger = event.pointerId;
+      s.hold = setInterval(() => send(s, {type: "hold"}), 1000);
+    }
+    send(s, { type: "pointer", action, u: Math.floor(x * 65536), v: Math.floor(y * 65536) });
+  }
+}
+function releaseFrame(s, action = "cancel") {
+  if (s?.frameFinger == null) return;
+  clearInterval(s.hold);
+  s.frameFinger = null;
+  send(s, {type: "pointer", action});
+}
+frames.onclick = e => framePointer(e, "tap");
+frames.onpointerdown = e => framePointer(e, "down");
+frames.onpointerup = frames.onpointercancel = frames.onlostpointercapture = e => {
+  if (current?.frameFinger === e.pointerId)
+    releaseFrame(current, e.type === "pointerup" ? "up" : "cancel");
 };
+frames.oncontextmenu = e => e.preventDefault();
 
 function startSignal(s) {
   const ws = (s.ws = new WebSocket(
@@ -152,6 +178,8 @@ function startSignal(s) {
         const m = JSON.parse(e.data);
         if (m.display === "png" && tunnel) {
           s.frames = true;
+          if (m.voice) window.startVoice(s, m.voice);
+          else if (operator) s.noBridge = true;
           send(s, { type: "frame" });
         }
         if (m.unchanged && s.frames) send(s, { type: "frame" });
@@ -398,6 +426,7 @@ video.onpointerup =
     };
 video.oncontextmenu = (e) => e.preventDefault();
 window.onblur = () => {
+  releaseFrame(current);
   lift(current);
   releaseKeys(current);
 };
