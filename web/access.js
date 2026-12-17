@@ -36,7 +36,7 @@ window.stationAccess = function (connect) {
     panel.replaceChildren();
     add("strong", code);
     if (automatic_alerts) {
-      add("p", "Relay automatically requests approval from " + station.operator +
+      add("p", "Relay queues this request for " + station.operator +
         " via Winlink. No email is needed from you.");
       add("p", "For faster review, share your callsign and code by VoIP, RF or EchoLink.");
     } else {
@@ -57,31 +57,11 @@ window.stationAccess = function (connect) {
     }
     if (contact.echolink?.callsign)
       add("h2", "EchoLink · " + contact.echolink.callsign);
-    const subject = "//WL2K HAMNET Relay - Access Request";
     const message = "Hello " + station.operator + ", this is " + callsign +
       ". Please approve my browser for " + station.name + ". Request code " + code + ". 73";
     copyButton("Copy request message", message);
-    const mail = contact.winlink;
-    let target = panel;
-    if (automatic_alerts && mail?.address) {
-      target = add("details", "");
-      add("summary", "Send a Winlink follow-up", target);
-    }
-    if (mail?.address) {
-      add("h2", "Winlink" + (mail.hf ? " · HF" : "") + (mail.hamnet ? " · HAMNET" : ""), target);
-      const link = add("a", mail.address, target);
-      link.href = "mailto:" + mail.address + "?subject=" + encodeURIComponent(subject) +
-        "&body=" + encodeURIComponent(message);
-      add("p", "The address opens your default mail app. For Winlink Express, copy the message and send it from there.", target);
-    }
-    if (mail?.hamnet && mail.show_instructions) {
-      const details = add("details", "", target);
-      add("summary", "Winlink Express over HAMNET", details);
-      add("p", "Create a Winlink message to " + mail.address + ". Paste your request, post it to the Outbox and select Telnet Post Office → Open Session → Add server.", details);
-      for (const gateway of mail.gateways || [])
-        add("div", gateway.callsign + " · " + gateway.host + ":" + gateway.port, details);
-      add("p", "Choose a reachable server and start the session to exchange mail.", details);
-    }
+    if (!automatic_alerts && contact.winlink?.address)
+      add("p", "Winlink · " + contact.winlink.address);
   }
 
   function render(data) {

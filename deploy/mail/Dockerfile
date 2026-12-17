@@ -1,13 +1,11 @@
-FROM debian:bookworm-slim
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates postfix python3 && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /var/lib/relay-mail \
-    && postconf -MX smtp/inet \
-    && postconf -F smtp/unix/chroot=n relay/unix/chroot=n tlsmgr/unix/chroot=n \
-    && postconf -e 'inet_interfaces = loopback-only' 'inet_protocols = ipv4' \
-        'mydestination =' 'relayhost =' 'local_transport = error:local delivery disabled' \
-        'smtp_tls_security_level = may' 'smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt' \
-        'maillog_file = /dev/stdout' 'maximal_queue_lifetime = 4h' 'bounce_queue_lifetime = 1h' \
-    && postconf -M 'postlog/unix-dgram=postlog unix-dgram n - n - 1 postlogd'
+FROM golang:1.25-bookworm AS build
+WORKDIR /src
+COPY go.mod *.go ./
+RUN go mod tidy && go test -timeout 30s ./... && CGO_ENABLED=0 go build -o /b2send .
+
+FROM python:3.12-slim
+RUN mkdir -p /var/lib/relay-mail && chown 10001:10001 /var/lib/relay-mail
+COPY --from=build /b2send /usr/local/bin/b2send
 COPY alerts.py /alerts.py
+USER 10001:10001
 CMD ["python3", "-u", "/alerts.py", "run"]

@@ -1,12 +1,14 @@
-"""Outbound Winlink notifications for pending browser approvals."""
+"""Send approval requests via HAMNET or the selected Winlink CMS route."""
+import base64
 from contextlib import closing
 from datetime import datetime, timezone
-from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
-from pathlib import Path
+import hashlib
+import ipaddress
+import json
 import logging
+from pathlib import Path
 import re
-import signal
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -16,7 +18,7 @@ import tomllib
 CONFIG = Path("/etc/relay.toml")
 REQUESTS = Path("/requests/owned/access.db")
 STATE = Path("/var/lib/relay-mail/sent.db")
-DOMAIN = r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
+HAMNET = ipaddress.ip_network("44.128.0.0/10")
 
 
 def settings(path=CONFIG):
@@ -24,43 +26,66 @@ def settings(path=CONFIG):
     mail = config.get("notifications", {})
     if mail.get("enabled", False) is not True:
         return None
-    sender = mail.get("sender", "")
-    host = mail.get("hostname", "")
-    recipient = config.get("contact", {}).get("winlink", {}).get("address", "")
+    sender = mail.get("mycall", "").upper()
+    contact = config["contact"]["winlink"]
+    recipient = contact["address"].upper()
     name = config["station"]["name"]
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}@" + DOMAIN, sender):
-        raise ValueError("Set notifications.sender to an address you control")
-    if not re.fullmatch(DOMAIN, host):
-        raise ValueError("Set notifications.hostname to the public mail hostname")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,15}@winlink\.org", recipient, re.I):
-        raise ValueError("Check contact.winlink.address")
+    if not re.fullmatch(r"[A-Z0-9]{3,10}(-[0-9]{1,2})?", sender):
+        raise ValueError("Set notifications.mycall to your authorized Winlink sender")
+    if not re.fullmatch(r"[A-Z0-9-]{3,15}@WINLINK[.]ORG", recipient):
+        raise ValueError("Use a Winlink mailbox for contact.winlink.address")
     if not re.fullmatch(r"[A-Za-z0-9 ._/-]{1,45}", name):
-        raise ValueError("Use a short station name without special characters")
-    return host, sender, recipient, name
+        raise ValueError("Invalid station name")
+    route = mail.get("route", "hamnet")
+    if route not in ("hamnet", "hamnet-first", "cms"):
+        raise ValueError("Choose hamnet, hamnet-first or cms")
+    gateways = []
+    for entry in ([] if route == "cms" else contact.get("gateways", [])):
+        host = ipaddress.IPv4Address(entry["host"])
+        if (host not in HAMNET or entry["port"] != 8772
+                or not re.fullmatch(r"[A-Z0-9-]{3,15}", entry["callsign"])):
+            raise ValueError("Only HAMNET IPv4 Winlink gateways on TCP 8772 are permitted")
+        gateways.append((entry["callsign"], str(host)))
+    if route != "cms" and not 1 <= len(gateways) <= 12:
+        raise ValueError("Configure 1 to 12 Winlink gateways")
+    if route in ("hamnet-first", "cms"):
+        gateways.append(("Winlink CMS", "cms"))
+    return dict(sender=sender, recipient=recipient.split("@")[0], name=name, gateways=gateways)
 
 
 def submit(cfg, rows):
-    host, sender, recipient, name = cfg
-    msg = EmailMessage()
-    msg["From"], msg["To"] = sender, recipient
-    msg["Date"] = formatdate(usegmt=True)
-    msg["Message-ID"] = make_msgid(domain=host)
+    name = cfg["name"]
     if rows:
         title = rows[0][0] if len(rows) == 1 else f"{len(rows)} requests"
-        msg["Subject"] = f"//WL2K Relay {name} - {title}"
         lines = [f"Browser access requested at {name}.", ""]
         for call, code, expires, _ in rows:
             until = datetime.fromtimestamp(expires, timezone.utc)
             lines.append(f"{call}  {code}  expires {until:%d %b %H:%M} UTC")
-        lines.extend(["", "Verify the callsign independently. Check the code is still pending.",
-                      "On the station: sudo bash wsl.sh pending", "Then: sudo bash wsl.sh approve CODE",
+        lines.extend(["", "Verify the callsign independently and check the request is pending.",
+                      "sudo bash wsl.sh pending", "sudo bash wsl.sh approve CODE",
                       "Replies do not grant access."])
     else:
-        msg["Subject"] = f"//WL2K Relay {name} - mail test"
+        title = "test"
         lines = ["Test from HAMNET Relay. No approval requested."]
-    msg.set_content("\n".join(lines))
-    subprocess.run(["/usr/sbin/sendmail", "-i", "-f", sender, "--", recipient],
-                   input=msg.as_bytes(), check=True, timeout=20)
+    # The same request batch keeps its MID across gateway changes and retries.
+    identity = [name, cfg["sender"], cfg["recipient"], rows or secrets.token_hex(16)]
+    mid = base64.b32encode(hashlib.sha256(json.dumps(identity).encode()).digest())[:12].decode()
+    for call, host in cfg["gateways"]:
+        request = dict(Host=host, From=cfg["sender"], To=cfg["recipient"], MID=mid,
+                       Subject=f"Relay {name} - {title}", Body="\n".join(lines))
+        try:
+            result = subprocess.run(["/usr/local/bin/b2send"], input=json.dumps(request),
+                                    text=True, capture_output=True, timeout=105)
+        except subprocess.TimeoutExpired:
+            logging.warning("%s timed out", call)
+            continue
+        if result.returncode == 0:
+            print(f"{call}: {mid} {result.stdout.strip()}", flush=True)
+            return
+        if "check Winlink secure login" in result.stderr:
+            raise ConnectionError("Check Winlink secure login")
+        logging.warning("%s did not acknowledge the alert", call)
+    raise ConnectionError("No configured Winlink route acknowledged the alert")
 
 
 def scan(cfg, requests=REQUESTS, state=STATE, now=None):
@@ -83,29 +108,21 @@ def scan(cfg, requests=REQUESTS, state=STATE, now=None):
             submit(cfg, rows)
             db.executemany("INSERT INTO sent VALUES (?,?,?,?)",
                            [(code, created, expires, now) for _, code, expires, created in rows])
-            print(f"Queued Winlink alert for {len(rows)} pending request(s)", flush=True)
+            print(f"Processed Winlink alert for {len(rows)} pending request(s)", flush=True)
         return len(rows)
 
 
 def run(cfg):
-    subprocess.run(["postconf", "-e", "myhostname=" + cfg[0]], check=True)
-    server = subprocess.Popen(["postfix", "start-fg"])
-    def stop(*_):
-        raise SystemExit(0)
-    signal.signal(signal.SIGTERM, stop)
-    try:
-        while server.poll() is None:
-            try:
-                if REQUESTS.exists():
-                    scan(cfg)
-            except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
-                logging.warning("Notification pending, retrying (%s)", type(exc).__name__)
-            time.sleep(10)
-        raise SystemExit("Postfix stopped")
-    finally:
-        if server.poll() is None:
-            server.terminate()
-            server.wait(timeout=8)
+    delay = 10
+    while True:
+        try:
+            if REQUESTS.exists() and Path("/link/gateway.sock").is_socket():
+                scan(cfg)
+            delay = 10
+        except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
+            delay = min(max(delay * 2, 60), 900)
+            logging.warning("Alert pending (%s). Retrying in %ds", exc, delay)
+        time.sleep(delay)
 
 
 if __name__ == "__main__":
@@ -117,7 +134,6 @@ if __name__ == "__main__":
             sys.exit("Notifications disabled")
         if sys.argv[1:] == ["test"]:
             submit(cfg, [])
-            print("Test queued locally. Inspect mail logs and confirm receipt in Winlink.")
         elif sys.argv[1:] == ["run"]:
             run(cfg)
         else:

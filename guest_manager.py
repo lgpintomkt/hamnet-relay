@@ -118,4 +118,7 @@ if __name__ == "__main__":
             server.apk = str(path)
         server.image = image
         server.device = os.environ.get("CVD_ID", "cvd_1-1-1")
+        if os.getenv("RELAY_WINLINK") == "1":
+            from deploy.mail.gateway import start
+            gateway = start()
         server.serve_forever()

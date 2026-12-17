@@ -34,9 +34,8 @@ default_duration = "30d"
 request_expiry = "24h"
 max_devices = 3
 
-# Direct delivery from the station's Internet connection. Check docs/winlink.md.
-# The recipient comes from contact.winlink.address.
+# See docs/winlink.md for optional HAMNET gateways and alternative routes.
 [notifications]
 enabled = false
-hostname = ""
-sender = ""
+mycall = ""
+route = "cms"
