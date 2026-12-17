@@ -12,34 +12,11 @@ extension = "237370235232"
 voice = true
 text = true
 
-[contact.echolink]
-callsign = "CQ0USE"
-
 [contact.winlink]
 address = "CR7CKE@winlink.org"
 hf = true
 hamnet = true
 show_instructions = true
-
-[[contact.winlink.gateways]]
-callsign = "DB0BT"
-host = "44.149.130.136"
-port = 8772
-
-[[contact.winlink.gateways]]
-callsign = "DM0CR"
-host = "44.149.130.40"
-port = 8772
-
-[[contact.winlink.gateways]]
-callsign = "DM0BT"
-host = "44.149.130.164"
-port = 8772
-
-[[contact.winlink.gateways]]
-callsign = "DB0EDQ"
-host = "44.149.177.226"
-port = 8772
 
 [[contact.rf]]
 name = "Serra da Estrela"
