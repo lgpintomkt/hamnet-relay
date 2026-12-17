@@ -39,6 +39,8 @@ class Registry:
         with open(path, "rb") as file:
             config = tomllib.load(file)
         self.public = {"station": config["station"], "contact": config.get("contact", {})}
+        # No delivery configuration or sender details are public.
+        self.public["automatic_alerts"] = config.get("notifications", {}).get("enabled") is True
         settings = config["authorization"]
         if settings["mode"] != "manual" or settings["require_callsign"] is not True:
             raise ValueError("Only manual approval with a callsign is supported")

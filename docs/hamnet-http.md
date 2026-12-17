@@ -31,9 +31,9 @@ After approval, the HAMNET profile sends an Android screen image over the existi
 
 ## Browser access
 
-Enter your callsign, choose **Request access**, then contact the operator with the eight-digit code. Callsigns are self-reported. Verify the operator independently before approving the matching code. Anyone who can reach the site can submit a request. The queue holds up to 256 pending requests.
+Enter your callsign and choose **Request access**. If automatic alerts are enabled the station queues a Winlink notification. Contact the operator with the eight-digit code for faster review. Callsigns are self-reported. Verify the operator independently before approving the matching code. Anyone who can reach the site can submit a request. The queue holds up to 256 pending requests.
 
-The Winlink address opens a draft in the default mail handler. To stay on HAMNET, use **Copy request message** and paste into a Winlink client configured for a reachable Telnet Post Office. The operator can also receive the code by VoIP or radio. Relay sends no mail. The gateway list is configurable and availability can vary.
+The Winlink address opens a draft in the default mail handler. To stay on HAMNET, use **Copy request message** and paste into a Winlink client configured for a reachable Telnet Post Office. The operator can also receive the code by VoIP or radio. See [automatic Winlink alerts](winlink.md) to enable the optional outbound mail server. The gateway list is configurable and availability can vary.
 
 Requests last 24 hours by default. You may close the page and return in the same browser profile at the same hostname. The IP address and DNS name have separate cookies. Once approved, choose **Connect** for each new disposable Android session. An idle request or approval never reserves Android. **Forget this browser** removes the grant. Clearing cookies locally loses access and can leave an unused grant on the station.
 

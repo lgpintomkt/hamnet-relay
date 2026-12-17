@@ -1,0 +1,19 @@
+services:
+  alerts:
+    profiles: [notifications]
+    build: ./deploy/mail
+    init: true
+    restart: unless-stopped
+    volumes:
+      - authorizations:/requests:ro
+      - ./station.toml:/etc/relay.toml:ro
+      - mail_queue:/var/spool/postfix
+      - mail_state:/var/lib/relay-mail
+    logging:
+      options:
+        max-size: "2m"
+        max-file: "3"
+volumes:
+  authorizations:
+  mail_queue:
+  mail_state:
