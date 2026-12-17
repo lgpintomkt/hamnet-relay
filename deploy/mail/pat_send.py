@@ -17,7 +17,16 @@ class Failure(Exception):
 
 
 def prepare(root, request, password):
-    call = request["From"]
+    call = request.get("Login", request["From"])
+    sender = request["From"]
+    auxiliary = []
+    if sender != call:
+        if not re.fullmatch(r"[A-Z]{3,}(?:-[A-Z0-9]+)?", sender) or len(sender) > 24:
+            raise Failure("Invalid tactical address")
+        secret = read_password(Path("/credentials") / ("tactical-" + sender))
+        if not secret:
+            raise Failure("Tactical password missing")
+        auxiliary.append(sender + ":" + secret)
     mid = request["MID"]
     if not re.fullmatch("[A-Z2-7]{12}", mid):
         raise Failure("invalid MID")
@@ -35,7 +44,7 @@ def prepare(root, request, password):
         raise Failure("Pat outbox file missing")
     config = root / "config.json"
     config.write_text(json.dumps(dict(mycall=call, secure_login_password=password,
-                                      version_reporting_disabled=True)))
+                                      auxiliary_addresses=auxiliary, version_reporting_disabled=True)))
     command = ["pat", "--config", str(config), "--mbox", str(root / "mail")]
     return command, env, box / "sent" / filename
 
@@ -115,7 +124,8 @@ def send(request, password, gateway="/link/gateway.sock"):
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         listener.settimeout(10)
-        url = f"telnet://{request['From']}:CMSTelnet@127.0.0.1:{listener.getsockname()[1]}/wl2k"
+        login = request.get("Login", request["From"])
+        url = f"telnet://{login}:CMSTelnet@127.0.0.1:{listener.getsockname()[1]}/wl2k"
         reply = Reply()
         with subprocess.Popen(command + ["--send-only", "connect", url], env=env, cwd=root,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

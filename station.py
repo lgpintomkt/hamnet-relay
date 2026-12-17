@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import sys
+import time
 from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
@@ -266,6 +267,26 @@ async def signal_loop(ws):
 # fixed-size audio frames, never SDP, ICE candidates or arbitrary control.
 bridge = None
 voice = None
+AUTO_AUDIO = os.getenv("RELAY_AUTO_AUDIO") == "1"
+audio_phase = "waiting"
+audio_levels = {}
+last_beat = 0.0
+
+
+def bridge_online():
+    return (bridge is not None and not bridge.closed and
+            (not AUTO_AUDIO or time.monotonic() - last_beat < 10))
+
+
+async def audio_status(req):
+    if via_tunnel(req) or req.host not in ("localhost:9443", "127.0.0.1:9443"):
+        raise web.HTTPForbidden()
+    online = bridge_online()
+    return web.json_response({"automatic": AUTO_AUDIO, "online": online,
+                              "phase": audio_phase if online else "offline",
+                              "operator": bool(voice and voice.client is not None and
+                                               not voice.client.closed),
+                              "levels": audio_levels if online and voice else {}})
 
 
 class Voice:
@@ -316,15 +337,22 @@ async def operator_voice(req):
 
 
 async def station_bridge(req):
-    global bridge
-    if (via_tunnel(req) or req.host not in ("localhost:9443", "127.0.0.1:9443")
+    global bridge, last_beat, audio_phase, audio_levels
+    automatic = req.headers.get("X-Relay-Port") == "9443"
+    if (automatic != AUTO_AUDIO or via_tunnel(req) or req.host not in ("localhost:9443", "127.0.0.1:9443")
             or req.headers.get("Origin") != "http://" + req.host or bridge is not None):
         raise web.HTTPForbidden()
     ws = web.WebSocketResponse(heartbeat=20, compress=False, max_msg_size=131072)
     bridge = ws
+    last_beat = float("-inf")
     try:
         await ws.prepare(req)
         async for message in ws:
+            if message.type == WSMsgType.TEXT:
+                data = message.json()
+                if data.get("heartbeat") is True:
+                    last_beat = time.monotonic()
+                    continue
             current = voice
             if not current or current.owner is not ws:
                 continue
@@ -338,14 +366,19 @@ async def station_bridge(req):
                 continue
             if message.type != WSMsgType.TEXT:
                 break
-            data = message.json()
             if data.get("session") != current.key:
                 continue
-            if data.get("ready"):
+            if isinstance(data.get("levels"), dict):
+                audio_levels = {k: v for k, v in data["levels"].items()
+                                if k in ("mic", "output", "micPeak", "outputPeak", "tx", "rx")
+                                and type(v) is int and 0 <= v < 2**53}
+            elif data.get("ready"):
+                audio_phase = "connected"
                 current.ready = True
                 if current.client:
                     await current.client.send_str("ready")
             elif data.get("failed"):
+                audio_phase = "webrtc_failed"
                 await current.close()
             elif "signal" in data and hasattr(current, "forward"):
                 await current.forward(data["signal"])
@@ -357,6 +390,7 @@ async def station_bridge(req):
 
 
 async def voice_peer(current):
+    global audio_phase
     class Signals:
         async def send_json(self, data):
             if current is voice:
@@ -364,11 +398,14 @@ async def voice_peer(current):
 
     try:
         async with ClientSession(connector=TCPConnector(ssl=False), trust_env=False) as http:
-            current.forward, read = await connect_cvd(http, Signals())
+            current.forward, read = await a.wait_for(connect_cvd(http, Signals()), 20)
             if current is voice:
+                audio_phase = "negotiating"
                 await current.owner.send_json({"start": current.key})
                 await read()
     except Exception as exc:
+        if current is voice:
+            audio_phase = "signaling_failed"
         logging.warning("Audio bridge ended (%s)", type(exc).__name__)
     finally:
         if current is voice:
@@ -417,8 +454,16 @@ async def screen_loop(ws):
 
     await a.wait_for(android.prepare(notify), 60)
     await notify("Loading Android display")
-    global voice
-    current = Voice(bridge) if bridge and not bridge.closed else None
+    global voice, audio_phase, audio_levels
+    if AUTO_AUDIO and not bridge_online():
+        await notify("Waiting for station audio")
+        for _ in range(50):
+            if bridge_online():
+                break
+            await a.sleep(0.2)
+    current = Voice(bridge) if bridge_online() else None
+    audio_levels = {}
+    audio_phase = "signaling" if current else "reconnect"
     voice = current
     task = a.create_task(voice_peer(current)) if current else None
     touch = GuestTouch()
@@ -500,6 +545,15 @@ async def screen_commands(ws, touch):
 
 
 async def fresh_session(ws, *, remote=False):
+    global audio_phase
+    audio_phase = "starting_android" if remote else "local_session"
+    try:
+        await _fresh_session(ws, remote=remote)
+    finally:
+        audio_phase = "waiting"
+
+
+async def _fresh_session(ws, *, remote):
     await ws.send_json({"stage": "Starting a fresh Android device"})
     try:
         reader, writer = await a.open_unix_connection(str(GUEST_SOCKET))
@@ -712,6 +766,7 @@ def build():
     app.router.add_get("/access", browser_access)
     app.router.add_post("/access/request", browser_access)
     app.router.add_post("/access/forget", browser_access)
+    app.router.add_get("/audio-status", audio_status)
     app.router.add_get("/bridge", station_bridge)
     app.router.add_get("/voice", operator_voice)
     app.router.add_get("/session", station)

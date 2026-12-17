@@ -11,8 +11,8 @@
   <main>
     <img src="/192.png" alt="" width="62" height="62">
     <h1>Station audio</h1>
-    <p id="state" role="status">Start before the operator connects. Keep this tab open.</p>
-    <button class="primary" id="arm">Start audio bridge</button>
+    <p id="state" role="status">Checking station audio…</p>
+    <button class="primary" id="arm" hidden>Start audio bridge</button>
     <section id="levels" hidden>
       <p>Operator microphone → station</p>
       <meter id="operator-level" min="0" max="127" value="0" aria-label="Operator microphone"></meter>
@@ -27,5 +27,6 @@
   </main>
   <script src="/codec.js"></script>
   <script src="/bridge.js"></script>
+  <script src="/audio-monitor.js"></script>
 </body>
 </html>
