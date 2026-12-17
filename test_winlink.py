@@ -31,6 +31,44 @@ class TestWinlink(unittest.TestCase):
     def scan(self):
         return alerts.scan(self.cfg, self.requests, self.state)
 
+    def test_same_account_echo_only_for_test(self):
+        for target in ("CR7CKE", "TEST"):
+            cfg = dict(self.cfg, sender="CR7CKE", recipient=target)
+            alerts.submit(cfg, [])
+            msg = json.loads(self.send.call_args.kwargs["input"])
+            self.assertEqual(msg["To"], "TEST")
+            self.assertNotIn("approve CODE", msg["Body"])
+            self.send.reset_mock()
+            with self.assertRaisesRegex(ConnectionError, "separate Winlink mailbox"):
+                alerts.submit(cfg, [("CT1ABC", "12345678", 1800000100, 1800000000)])
+            self.send.assert_not_called()
+
+    def test_private_recipient(self):
+        self.path.write_text(self.path.read_text().replace(
+            "[notifications]", '[notifications]\nrecipient = "webdv-cr7cke@winlink.org"'))
+        self.cfg = alerts.settings(self.path)
+        self.store = access.Registry(self.path, self.requests)
+        self.assertNotIn("webdv-cr7cke", str(self.store.public).lower())
+        self.store.request("", "CT1ABC")
+        self.assertEqual(self.scan(), 1)
+        self.assertEqual(json.loads(self.send.call_args.kwargs["input"])["To"], "WEBDV-CR7CKE")
+
+    def test_tactical_from_to_personal_mailbox(self):
+        self.path.write_text(self.path.read_text().replace(
+            'mycall = "CT1XYZ"', 'mycall = "CR7CKE"\ntactical_from = "webdv-cr7cke"'))
+        self.cfg = alerts.settings(self.path)
+        self.store = access.Registry(self.path, self.requests)
+        self.assertTrue(self.store.public["automatic_alerts"])
+        self.assertNotIn("webdv-cr7cke", str(self.store.public).lower())
+        alerts.submit(self.cfg, [])
+        self.store.request("", "CT1ABC")
+        self.assertEqual(self.scan(), 1)
+        self.assertEqual(self.send.call_count, 2)
+        for attempt in self.send.call_args_list:
+            q = json.loads(attempt.kwargs["input"])
+            self.assertEqual((q["Login"], q["From"], q["To"]),
+                             ("CR7CKE", "WEBDV-CR7CKE", "CR7CKE"))
+
     def test_delivery(self):
         token, req = self.store.request("", "CT1ABC")
         self.assertEqual(self.scan(), 1)

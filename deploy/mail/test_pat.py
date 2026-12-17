@@ -72,6 +72,27 @@ class PatTests(unittest.TestCase):
             self.assertEqual((sent.parent.parent / "out" / sent.name).read_bytes(),
                              b"Mid: ABCDEF234567\r\n\r\nMid: body")
 
+    def test_tactical_credentials(self):
+        q = dict(REQUEST, Login="CR7CKE", From="WEBDV-CR7CKE")
+        with tempfile.TemporaryDirectory() as d, patch.object(sender, "read_password") as read:
+            root = Path(d)
+            read.return_value = ""
+            with self.assertRaisesRegex(sender.Failure, "Tactical password missing"):
+                sender.prepare(root, q, "primary")
+            read.assert_called_once_with(Path("/credentials/tactical-WEBDV-CR7CKE"))
+            read.return_value = "separate"
+            out = root / "mail/CR7CKE/out"
+            out.mkdir(parents=True)
+            (out / (q["MID"] + ".b2f")).touch()
+            with patch.object(sender.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                cmd, env, sent = sender.prepare(root, q, "primary")
+                self.assertNotIn("separate", str((cmd, env, run.call_args)))
+                cfg = sender.json.loads((root / "config.json").read_text())
+                self.assertEqual(cfg["mycall"], "CR7CKE")
+                self.assertEqual(cfg["auxiliary_addresses"], ["WEBDV-CR7CKE:separate"])
+                self.assertEqual(sent.parent.parent.name, "CR7CKE")
+
     def test_outbox_errors(self):
         for code, reason in [(2, "address"), (3, "message"), (4, "write"), (5, "verification"),
                              (0, "missing")]:
@@ -84,7 +105,9 @@ class PatTests(unittest.TestCase):
                          "Requires the alerts image")
     def test_real_offline_compose(self):
         with tempfile.TemporaryDirectory() as d:
-            cmd, env, sent = sender.prepare(Path(d), REQUEST, "dummy")
+            q = dict(REQUEST, Login="CR7CKE", From="WEBDV-CR7CKE")
+            with patch.object(sender, "read_password", return_value="dummy-aux"):
+                cmd, env, sent = sender.prepare(Path(d), q, "dummy")
             # Verify that real Pat loads this isolated configuration without dialing.
             probe = sender.subprocess.run(cmd + ["--send-only", "env"], cwd=d, env=env,
                                           capture_output=True, text=True, timeout=12)

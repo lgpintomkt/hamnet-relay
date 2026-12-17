@@ -53,21 +53,33 @@ case "${1:-}" in
   mail-test)
     exec docker compose --profile notifications exec -T alerts python3 /alerts.py test
     ;;
-  mail-login)
+  mail-login|mail-tactical-login)
+    file_name=password
+    label=Winlink
+    if [[ $1 == mail-tactical-login ]]; then
+        tactical=${2:-}
+        tactical=${tactical^^}
+        if [[ ! $tactical =~ ^[A-Z]{3,}(-[A-Z0-9]+)?$ || ${#tactical} -gt 24 ]]; then
+            echo "Supply the registered tactical name, e.g. mail-tactical-login WEBDV-CR7CKE" >&2
+            exit 2
+        fi
+        file_name="tactical-$tactical"
+        label="$tactical"
+    fi
     install -d -m 0750 -g 10001 /etc/hamnet-relay/winlink
-    IFS= read -r -s -p "Winlink secure login password (empty to remove): " secret
+    IFS= read -r -s -p "$label secure login password (empty to remove): " secret
     echo
-    path=/etc/hamnet-relay/winlink/password
+    path="/etc/hamnet-relay/winlink/$file_name"
     if [[ -z $secret ]]; then
         rm -f "$path"
-        echo "Winlink password removed."
+        echo "$label password removed."
     else
         file=$(mktemp /etc/hamnet-relay/winlink/.secret.XXXXXX)
         printf '%s' "$secret" > "$file"
         chgrp 10001 "$file"
         chmod 0640 "$file"
         mv "$file" "$path"
-        echo "Winlink password saved. CMS has not verified it yet."
+        echo "$label password saved. CMS has not verified it yet."
     fi
     unset secret
     ;;
