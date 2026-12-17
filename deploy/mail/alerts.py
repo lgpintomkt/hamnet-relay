@@ -82,9 +82,11 @@ def submit(cfg, rows):
         if result.returncode == 0:
             print(f"{call}: {mid} {result.stdout.strip()}", flush=True)
             return
-        if "check Winlink secure login" in result.stderr:
-            raise ConnectionError("Check Winlink secure login")
         reason = result.stderr.strip()
+        if reason in {"check Winlink secure login", "Winlink password missing or empty",
+                      "Winlink password file unreadable", "Winlink login temporarily blocked",
+                      "Winlink password expired", "Winlink server rejected secure login"}:
+            raise ConnectionError(f"{call} — {reason}")
         if not re.fullmatch(r"[a-zA-Z ]{1,60}", reason):
             reason = "sender failed"
         logging.warning("%s did not acknowledge the alert (%s)", call, reason)
@@ -136,7 +138,10 @@ if __name__ == "__main__":
         if not cfg:
             sys.exit("Notifications disabled")
         if sys.argv[1:] == ["test"]:
-            submit(cfg, [])
+            try:
+                submit(cfg, [])
+            except ConnectionError as exc:
+                sys.exit(str(exc))
         elif sys.argv[1:] == ["run"]:
             run(cfg)
         else:

@@ -40,6 +40,15 @@ def prepare(root, request, password):
     return command, env, box / "sent" / filename
 
 
+def read_password(path=Path("/credentials/password")):
+    try:
+        return path.read_text().rstrip("\r\n")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError):
+        raise Failure("Winlink password file unreadable") from None
+
+
 class Reply:
     def __init__(self):
         self.buffer = b""
@@ -53,8 +62,21 @@ class Reply:
             if value.startswith(b"***"):
                 if b"unknown client" in value:
                     raise Failure("CMS refused client type")
+                # A password reminder is not proof of an authentication failure.
+                # Never echo the original notice or protocol challenge to logs.
+                if any(term in value for term in (b"locked out", b"too many attempts",
+                                                   b"too many failed", b"temporarily blocked")):
+                    raise Failure("Winlink login temporarily blocked")
+                if any(term in value for term in (b"password expired", b"password has expired")):
+                    raise Failure("Winlink password expired")
+                if any(term in value for term in (b"secure login failed", b"incorrect password",
+                                                   b"invalid password", b"authentication failed",
+                                                   b"login rejected", b"wrong password")):
+                    raise Failure("Winlink server rejected secure login")
                 if b"secure login" in value or b"password" in value:
-                    raise Failure("check Winlink secure login")
+                    self.status = "login notice without proposal response"
+            elif value.startswith(b";pq:"):
+                self.status = "challenge received without proposal response"
             elif value.startswith(b"fs "):
                 flag = value[3:4]
                 if flag in (b"-", b"n", b"r"):
@@ -86,7 +108,7 @@ def send(request, password, gateway="/link/gateway.sock"):
     host = request["Host"]
     selector = b"CMS!" if host == "cms" else ipaddress.IPv4Address(host).packed
     if host == "cms" and not password:
-        raise Failure("check Winlink secure login")
+        raise Failure("Winlink password missing or empty")
     with tempfile.TemporaryDirectory() as folder, socket.socket() as listener:
         root = Path(folder)
         command, env, sent = prepare(root, request, password)
@@ -117,8 +139,7 @@ def send(request, password, gateway="/link/gateway.sock"):
 if __name__ == "__main__":
     os.umask(0o077)
     try:
-        path = Path("/credentials/password")
-        send(json.load(sys.stdin), path.read_text().rstrip("\r\n") if path.exists() else "")
+        send(json.load(sys.stdin), read_password())
     except Failure as exc:
         sys.exit(str(exc))
     except (TimeoutError, subprocess.TimeoutExpired):
