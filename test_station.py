@@ -370,3 +370,12 @@ class KeyboardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result, text)
             self.assertTrue(await station.display_keyboard({"key": "Backspace"}))
             command.assert_awaited_with("input keyevent KEYCODE_DEL")
+
+    async def test_swipe(self):
+        touch = station.GuestTouch()
+        touch.size = (360, 720)
+        with patch.object(station, "command_ok", return_value=True) as command:
+            self.assertTrue(await touch.swipe(dict(u=32768, v=49152, endU=32768, endV=16384)))
+            command.assert_called_once_with("input touchscreen swipe 180 540 180 180 220")
+            self.assertFalse(await touch.swipe(dict(u=1, v=1, endU=65536, endV=0)))
+            command.assert_called_once()

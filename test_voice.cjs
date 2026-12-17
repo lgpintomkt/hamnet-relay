@@ -62,6 +62,7 @@ test("mic requires an explicit click, pending permission cannot outlive voice", 
 
 test("bridge negotiates a synthetic microphone without capturing station hardware", async () => {
   const elements = {}, sockets = [], messages = [];
+  let refresh, capturePacket;
   const track = {stop() {}};
   const description = type => ({toJSON: () => ({type, sdp: "test"})});
   class Peer {
@@ -81,7 +82,11 @@ test("bridge negotiates a synthetic microphone without capturing station hardwar
   vm.runInNewContext(code("bridge"), {
     document: {querySelector: id => elements[id] ||= {}},
     location: {host: "localhost:9443"}, RTCPeerConnection: Peer,
-    window: {voicePipe: () => ({close() {}})}, setTimeout() {},
+    window: {voicePipe: (ctx, out, link) => {
+      capturePacket = data => link.send(data);
+      return {close() {}, play() {}};
+    }}, setTimeout() {}, setInterval(fn) {refresh = fn;}, clearInterval() {},
+    Int8Array, TextEncoder,
     AudioContext: class {
       async resume() {} audioWorklet = {async addModule() {}};
       createMediaStreamDestination() {
@@ -90,7 +95,7 @@ test("bridge negotiates a synthetic microphone without capturing station hardwar
     },
     WebSocket: class {
       constructor() { sockets.push(this); } readyState = 1;
-      send(x) { messages.push(JSON.parse(x)); }
+      send(x) { if (typeof x === "string") messages.push(JSON.parse(x)); }
     },
   });
   await elements["#arm"].onclick();
@@ -104,6 +109,14 @@ test("bridge negotiates a synthetic microphone without capturing station hardwar
   receive({session: "abc", signal: {type: "answer"}});
   await new Promise(setImmediate);
   assert.equal(messages.at(-1).ready, true);
+  socket.onmessage({data: new Int8Array(320).fill(-72).buffer});
+  capturePacket(new Int8Array(320).fill(25).buffer);
+  await refresh();
+  assert.equal(elements["#operator-level"].value, 72);
+  assert.equal(elements["#android-level"].value, 25);
+  await refresh();
+  assert.equal(elements["#operator-level"].value, 0);
   receive({end: "abc"});
+  assert.equal(elements["#levels"].hidden, true);
   assert.match(elements["#state"].textContent, /Waiting/);
 });

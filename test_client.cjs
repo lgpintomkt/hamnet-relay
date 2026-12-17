@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 
 function client(origin) {
-  const elements = new Map(), sockets = [];
+  const elements = new Map(), sockets = [], timers = [];
   function element(selector) {
     if (!elements.has(selector)) {
       elements.set(selector, {
@@ -29,10 +29,10 @@ function client(origin) {
     createImageBitmap: async () => ({width: 360, height: 720, close() {}}),
     location: new URL(origin), navigator: {}, WebSocket,
     document: { querySelector: element, querySelectorAll: () => [], body: element("body") },
-    window: { addEventListener() {} }, setInterval() {}, setTimeout() {}, clearTimeout() {},
+    window: { addEventListener() {} }, performance, clearInterval() {}, setInterval() {}, setTimeout(fn, ms) { timers.push({fn, ms}); }, clearTimeout() {},
     fetch: async () => ({ json: async () => ({ approval_required: true, guest_socket: true }) }),
   });
-  return { element, sockets };
+  return { element, sockets, timers };
 }
 
 test("HTTP visitors initiate a request and see approval before boot", async () => {
@@ -62,7 +62,7 @@ test("localhost and HTTPS retain automatic connection", () => {
 });
 
 test("named station renders frames and maps taps inside the display", async () => {
-  const { element, sockets } = client("http://cr7cke-2.wg.hamnet.cloud");
+  const { element, sockets, timers } = client("http://cr7cke-2.wg.hamnet.cloud");
   const tick = () => new Promise(resolve => setImmediate(resolve));
   element("#connect").onclick();
   const ws = sockets[0];
@@ -80,13 +80,37 @@ test("named station renders frames and maps taps inside the display", async () =
   assert.equal(canvas.hidden, false);
   assert.equal(element("#live").hidden, false);
   assert.equal(ws.sent.length, 2);
-  canvas.onclick({clientX: 10, clientY: 10});
+  canvas.focus = canvas.setPointerCapture = () => {};
+  const point = {pointerId:1, button:0, clientX:400, clientY:360, preventDefault() {}};
+  canvas.onpointerdown({...point, clientX:10});
   assert.equal(ws.sent.length, 2);
-  canvas.onclick({clientX: 400, clientY: 360});
-  assert.deepEqual(ws.sent[2], {type:"pointer", action:"tap", u:32768, v:32768});
+  canvas.onpointerdown(point);
+  canvas.onpointermove({...point, clientX:450, clientY:280});
+  canvas.onpointerup({...point, type:"pointerup", clientX:900});
+  assert.deepEqual(ws.sent[2], {type:"pointer", action:"swipe", u:32768, v:32768,
+    endU:65535, endV:32768});
+  canvas.onpointerdown(point);
+  canvas.onpointerup({...point, type:"pointerup", clientY:180});
+  assert.equal(ws.sent[3].endV, 16384);
+  canvas.onpointerdown(point);
+  canvas.onpointercancel({...point, type:"pointercancel"});
+  assert.equal(ws.sent.length, 4);
+  canvas.onpointerdown(point);
+  canvas.onpointerup({...point,type:"pointerup"});
+  assert.equal(ws.sent[4].action, "tap");
+  canvas.onpointerdown(point);
+  timers.filter(t => t.ms === 160).at(-1).fn();
+  canvas.onpointermove({...point, clientX:450, clientY:280});
+  canvas.onpointerup({...point, type:"pointerup", clientX:900});
+  assert.deepEqual(ws.sent[5], {type:"pointer", action:"down", u:32768, v:32768});
+  assert.ok(ws.sent[6].u > 32768 && ws.sent[6].v < 32768);
+  assert.equal(ws.sent[7].u, 65535);
+  assert.equal(ws.sent[8].action, "up");
+  canvas.onwheel({...point, deltaY:50, shiftKey:true});
+  assert.ok(ws.sent[9].endU < ws.sent[9].u);
   ws.onmessage({data:'{"unchanged":true}'});
   await tick();
-  assert.deepEqual(ws.sent[3], {type:"frame"});
+  assert.deepEqual(ws.sent[10], {type:"frame"});
   element("#end").onclick();
   assert.equal(canvas.width, 0);
 });

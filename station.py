@@ -147,6 +147,31 @@ class GuestTouch:
         self.size = None
         self.last = None
 
+    async def swipe(self, data):
+        if self.last:
+            return False
+        start = await self.position(data.get("u"), data.get("v"))
+        end = await self.position(data.get("endU"), data.get("endV"))
+        if not start or not end:
+            return False
+        return await command_ok(
+            f"input touchscreen swipe {start[0]} {start[1]} {end[0]} {end[1]} 220"
+        )
+
+    async def position(self, u, v):
+        if not all(type(n) is int and 0 <= n <= 65535 for n in (u, v)):
+            return None
+        if not self.size:
+            sizes = re.findall(
+                r"(?:Physical|Override) size: (\d+)x(\d+)",
+                await android.shell("wm size", 3),
+            )
+            if not sizes:
+                return None
+            self.size = tuple(map(int, sizes[-1]))
+        w, h = self.size
+        return u * w // 65536, v * h // 65536
+
     async def perform(self, data):
         action = data.get("action")
         if action not in ("tap", "down", "move", "up", "cancel"):
@@ -156,21 +181,12 @@ class GuestTouch:
                 return False
             x, y = self.last
         else:
-            u, v = data.get("u"), data.get("v")
-            if not all(type(n) is int and 0 <= n <= 65535 for n in (u, v)):
-                return False
             if (action == "move") != bool(self.last):
                 return False
-            if not self.size:
-                sizes = re.findall(
-                    r"(?:Physical|Override) size: (\d+)x(\d+)",
-                    await android.shell("wm size", 3),
-                )
-                if not sizes:
-                    return False
-                self.size = tuple(map(int, sizes[-1]))
-            w, h = self.size
-            x, y = u * w // 65536, v * h // 65536
+            point = await self.position(data.get("u"), data.get("v"))
+            if not point:
+                return False
+            x, y = point
         if action == "tap":
             return await command_ok(f"input touchscreen tap {x} {y}")
         if action in ("down", "move"):
@@ -465,9 +481,12 @@ async def screen_commands(ws, touch):
             elif kind == "hold":
                 if touch.last:
                     deadline = clock.time() + 4
-            elif kind == "pointer" and data.get("action") in ("tap", "down", "up", "cancel"):
-                ok = await touch.perform(data)
-                if ok and data["action"] == "down":
+            elif kind == "pointer" and data.get("action") in ("tap", "down", "move", "up", "cancel", "swipe"):
+                if data["action"] == "swipe":
+                    ok = await touch.swipe(data)
+                else:
+                    ok = await touch.perform(data)
+                if ok and data["action"] in ("down", "move"):
                     deadline = clock.time() + 4
                 await ws.send_json({"pointerOK": ok})
             elif kind == "keyboard":
