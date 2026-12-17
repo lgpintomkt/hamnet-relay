@@ -5,6 +5,8 @@ const shell = [
     "/codec.js",
     "/voice.js",
     "/access.js",
+    "/mic-check.js",
+    "/mic-check.html",
     "/install.js",
     "/manifest.webmanifest",
     "/192.png",

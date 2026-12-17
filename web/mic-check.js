@@ -1,38 +1,52 @@
 "use strict";
 (() => {
-  const meter = document.querySelector("meter");
-  const button = document.querySelector("button");
-  const result = text => { document.querySelector("#result").textContent = text; };
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const remote = location.protocol === "http:" &&
+    !["localhost", "127.0.0.1"].includes(location.hostname);
+  const firefox = /Firefox\//.test(ua) && !/Android/.test(ua);
+  const chromium = /Chrome\/|Edg\//.test(ua);
   const ready = window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
     window.AudioWorkletNode && window.AudioContext && "audioWorklet" in AudioContext.prototype;
-  if (!ready) {
-    const set = (id, value) => { document.querySelector("#" + id).textContent = value; };
-    document.querySelector("#setup").hidden = false;
-    button.hidden = meter.hidden = true;
-    const ua = navigator.userAgent;
-    const ios = /iPhone|iPad|iPod/.test(ua) ||
-      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    result("Live microphone input is unavailable in this browser configuration.");
-    if (ios) {
-      set("method", "iPhone or iPad");
-      set("steps", "You can still listen and control Android. For live microphone input, try desktop Firefox.");
-    } else if (!window.isSecureContext && /Firefox\//.test(ua) && !/Android/.test(ua)) {
-      document.querySelector("#caution").hidden = false;
-      set("method", "Firefox desktop");
-      set("steps", "Open about:config in a new tab. Find dom.securecontext.allowlist and add this hostname to the comma-separated list. Keep any existing entries.");
+  const node = id => document.querySelector("#" + id);
+  const set = (id, value) => { node(id).textContent = value; };
+  const inDialog = document.currentScript?.hasAttribute("data-install");
+  const guide = node("setup");
+  guide.hidden = !remote && (inDialog || !!ready);
+  guide.open = !ready && !inDialog;
+  set("guide-label", window.isSecureContext ? "Review browser settings" : "Set up this browser");
+  if (ios) {
+    set("method", "iPhone or iPad");
+    set("steps", "Safari has no equivalent station exception. Adding Relay to the Home Screen does not enable HTTP microphone access.");
+  } else if (remote && (firefox || chromium)) {
+    node("caution").hidden = false;
+    set("method", firefox ? "Firefox desktop" : "Chromium browser");
+    if (firefox) {
+      set("steps", "1. Open a new tab, type about:config and press Enter. Accept the warning.\n2. Search for dom.securecontext.allowlist. Edit the existing string, keeping any other entries. Add a comma if the list already contains a hostname.\n3. Append only this hostname, without http:// or a trailing slash.");
       set("setting", location.hostname);
-      set("apply", "Restart Firefox and return to this page using the same hostname.");
-    } else if (!window.isSecureContext && /Chrome\//.test(ua)) {
-      document.querySelector("#caution").hidden = false;
-      set("method", "Chromium browser");
-      const flags = /Edg\//.test(ua) ? "edge://flags" : "chrome://flags";
-      set("steps", "If available, open " + flags + "/#unsafely-treat-insecure-origin-as-secure and add only this station origin to the list.");
-      set("setting", location.origin);
-      set("apply", "Enable the setting, relaunch and return to this page. If unavailable, try desktop Firefox.");
+      set("apply", "4. Save with the checkmark. Restart Firefox and reopen this station using that hostname.");
+      set("undo", "To undo, remove only this hostname from dom.securecontext.allowlist and restart Firefox.");
     } else {
-      set("method", "Browser support");
-      set("steps", "Relay needs microphone capture and AudioWorklet. Try an up-to-date desktop Firefox profile with HAMNET access.");
+      const flags = /Edg\//.test(ua) ? "edge://flags" : "chrome://flags";
+      set("steps", "1. In a new tab type " + flags + "/#unsafely-treat-insecure-origin-as-secure\n2. Find “Insecure origins treated as secure”. If missing, this browser may not support the exception.\n3. Keep existing entries and add only this origin, separated by a comma.");
+      set("setting", location.origin);
+      set("apply", "4. Choose Enabled and relaunch the browser. Reopen this station.");
+      set("undo", "To undo, remove this origin from the flag. Restore Default if the list is empty, then relaunch.");
     }
+    set("verify", "5. For voice, open Microphone setup and choose Test microphone. Allow access when asked. For installation, choose Install app in Relay. The browser decides whether to offer installation.");
+  } else {
+    set("method", "Browser support");
+    set("steps", "Relay needs microphone capture and AudioWorklet. Try an up-to-date desktop Firefox profile with HAMNET access.");
+  }
+  if (inDialog) return;
+  const meter = document.querySelector("meter");
+  const button = document.querySelector("button");
+  const result = text => set("result", text);
+  if (!ready) {
+    button.hidden = meter.hidden = true;
+    result(window.isSecureContext ? "The browser trusts this page but an audio feature is missing." :
+      "This browser has not enabled microphone access for this station.");
     return;
   }
   let active;

@@ -28,11 +28,15 @@
       method = "Save on Android";
       steps = "Open the browser menu and choose Add to Home screen if available. You can also bookmark this station.";
     } else if (windows && /Firefox\//.test(ua)) {
-      method = "Pin in Firefox";
-      steps = "Select the web apps button in the address bar, then confirm the taskbar pin if asked. If the button is missing, press Ctrl + D to bookmark Relay.";
+      method = "Install with Firefox Web Apps";
+      steps = "In a regular Firefox window, select the Web Apps button in the address bar and confirm pinning. Find Relay in Start or on the taskbar. Requires Firefox 143+ on Windows, or 150+ from the Microsoft Store.";
     } else if (/Edg\//.test(ua)) {
       method = "Install in Microsoft Edge";
       steps = "Open … → More tools → Apps → Install this site as an app. If unavailable, bookmark this station.";
+    }
+    if (/Chrome\//.test(ua) && !/Android|Edg\//.test(ua) && !appleMobile) {
+      method = "Install with Chrome";
+      steps = "Open ⋮ → Cast, save and share → Install page as app, if available. If no install option appears, check the browser settings below and try again after relaunch.";
     }
     byId("add-method").textContent = method;
     byId("add-steps").textContent = steps;
