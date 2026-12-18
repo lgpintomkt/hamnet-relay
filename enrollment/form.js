@@ -30,6 +30,7 @@ async function encryptRecord(data) {
   return [header,url64(wrapped),url64(iv),url64(sealed.slice(0,-16)),url64(sealed.slice(-16))].join(".");
 }
 function init() {
+  if (cfg.contact) $("recipient").textContent=cfg.contact;
   const expires = new Date(cfg.expires*1000);
   $("who").textContent = [cfg.station,cfg.call,cfg.tag,"Expires "+expires.toLocaleString()].join(" · ");
   if (location.protocol !== "file:" || !globalThis.crypto?.subtle)

@@ -15,10 +15,12 @@ code{overflow-wrap:anywhere}#msg{color:#ffd98c}[hidden]{display:none!important}
 <body><main><strong>WebDV · Offline enrollment</strong>
 <h1>Set up automatic login</h1>
 <p id="who"></p>
-<p>Use a trusted desktop computer. Receive this file and send your reply by ordinary Internet email, never HAMNET or radio. Check the original file’s SHA-256 with the station before use. This page runs locally.</p>
+<p>Use a trusted computer, preferably a desktop. Before entering anything, compare this file’s SHA-256 checksum with the station by phone or another trusted channel. This page works offline.</p>
 <section id="entry" hidden>
 <h2>1 · Add WebDV to your authenticator</h2>
-<p>Scan this private QR code once. Keep this page open until you save the encrypted reply. Reloading generates a different code.</p>
+<p>Use any app that supports time-based codes (TOTP), such as Google Authenticator, Microsoft Authenticator, Aegis or 2FAS.</p>
+<p>On your phone, add an account and scan the QR code below. Look for <strong>WebDV</strong> and your callsign. The six-digit code changes every 30 seconds.</p>
+<p>Keep this page open. Reloading creates a different QR code.</p>
 <div id="qr"></div>
 <details><summary>Manual setup key</summary><code id="seed"></code><p>TOTP · SHA-1 · 6 digits · 30 seconds</p></details>
 <h2>2 · Verify and encrypt</h2>
@@ -32,9 +34,10 @@ code{overflow-wrap:anywhere}#msg{color:#ffd98c}[hidden]{display:none!important}
 <section id="done" hidden>
 <h2>3 · Send only the .webdv file</h2>
 <a id="download">Download encrypted reply</a>
-<p>Use ordinary Internet email. Confirm this fingerprint with the station via a separate trusted channel, for example a verified phone call.</p>
+<p>Reply to <strong id="recipient">the station</strong> using normal Internet email. Attach only the downloaded <strong>.webdv</strong> file. Never use HAMNET, Winlink RF or radio to send files.</p>
+<p>Read the fingerprint below to the station separately, for example on a verified phone call. This lets the station check that the attachment came from you.</p>
 <code id="print"></code>
-<p>Keep the authenticator entry. After import, wait for the next code and return to your approved browser.</p>
+<p>Keep the WebDV entry in your app. After the station confirms enrollment, refresh WebDV in the same approved browser. Confirm your licence, select automatic login and enter a fresh six-digit code.</p>
 </section>
 <p role="status" id="msg">Open this downloaded file in a current desktop browser with JavaScript enabled.</p></main>
 <script type="text/plain">/*LICENSE*/</script>

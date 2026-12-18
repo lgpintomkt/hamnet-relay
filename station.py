@@ -813,6 +813,8 @@ async def browser_access(req):
             state["autoLogin"] = True
             state["hasLogin"] = enrollment.status(ACCESS, token)
             state["browserRef"] = access.digest(token)[:16]
+            if not state["hasLogin"]:
+                state["enrollmentEmail"] = ACCESS.enrollment_email
             with ACCESS.transaction() as db:
                 state["legacyLogin"] = bool(db.execute("SELECT 1 FROM qso_login WHERE owner=?",
                                                         (access.digest(token),)).fetchone())

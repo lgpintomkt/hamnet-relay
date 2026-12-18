@@ -170,20 +170,47 @@
               <small>Off by default. QSO One still records connection activity.</small>
             </span>
           </label>
+          <div id="setup-hint" role="status"></div>
           <div id="auto-box" hidden>
-            <label>
+            <div id="enroll-help" hidden>
+              <strong>Set up automatic login</strong>
+              <small>Use normal Internet email, preferably on a desktop computer. Never send enrollment files over HAMNET, Winlink RF or radio.</small>
+              <small>Have an authenticator app ready. Google Authenticator, Microsoft Authenticator and any other TOTP app will work.</small>
+              <p id="legacy-note" hidden>Your previous login is disabled. Enroll again to use an authenticator.</p>
+              <ol>
+                <li><b>Request your setup file</b>
+                  <small>Send your callsign and browser reference by email to <strong id="enroll-contact"></strong>.</small>
+                  <code id="browser-ref"></code>
+                  <a id="enroll-mail" hidden>Open email draft</a>
+                  <details id="enroll-copy">
+                    <summary>Using webmail? Copy the request</summary>
+                    <textarea id="enroll-text" aria-label="Enrollment request" readonly rows="6"></textarea>
+                    <button id="copy-enroll" type="button">Copy message</button>
+                    <small id="copy-status" role="status"></small>
+                  </details>
+                </li>
+              </ol>
+              <details id="enroll-next">
+                <summary>Setup instructions · Steps 2–4</summary>
+                <ol start="2">
+                <li><b>Add WebDV to your authenticator</b>
+                  <small>In your authenticator app, choose Add account or Scan QR code. Aegis and 2FAS also support these time-based codes.</small>
+                  <small>The HTML file expires after 24 hours. Before opening it, verify its checksum with the station by phone. Open the file locally, then scan its QR code with your phone.</small>
+                </li>
+                <li><b>Return the encrypted file</b>
+                  <small>Enter your QSO One details and the six-digit code in the offline file. Reply by Internet email with only the downloaded <strong>.webdv</strong> file. Confirm its fingerprint separately by phone.</small>
+                  <small class="enroll-safety">Never email your password, QR code, setup key or authenticator code.</small>
+                </li>
+                <li><b>Connect with a fresh code</b>
+                  <small>After the station confirms enrollment, refresh this browser. Confirm your licence, select automatic login and enter the current WebDV code. It changes every 30 seconds.</small>
+                </li>
+              </ol>
+              </details>
+            </div>
+            <label id="auto-choice" hidden>
               <input id="auto-use" type="checkbox" autocomplete="off" disabled>
               <span id="auto-caption">Use automatic login</span>
             </label>
-            <div id="enroll-help" hidden>
-              <strong>Set up automatic login</strong>
-              <small>Use the normal Internet, preferably on a desktop computer. Ask the station
-                for your offline enrollment file using this browser reference.</small>
-              <code id="browser-ref"></code>
-              <small>Verify the file with the station, open it locally, then email only the encrypted
-                .webdv reply over ordinary Internet. Never use HAMNET, Winlink RF or radio for the files.
-                Reload here after approval. Old HTTP logins are disabled. Delete any old login before enrolling.</small>
-            </div>
             <div id="auto-fields" hidden>
               <label for="qso-otp">WebDV authenticator code</label>
               <input id="qso-otp" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
@@ -193,7 +220,7 @@
             </div>
             <button type="button" id="remove-login" hidden>Delete saved login</button>
           </div>
-          <div id="setup-hint" role="status">Leave both unchecked to answer in QSO One.</div>
+
         </section>
         <p id="manual-warning" hidden>Manual login sends your keystrokes, including passwords,
           over unencrypted HTTP. Anyone monitoring the connection could read them.</p>

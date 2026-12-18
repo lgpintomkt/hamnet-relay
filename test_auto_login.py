@@ -119,6 +119,19 @@ class API(test_access.AioHTTPTestCase):
     host = test_access.AccessTests.host
     headers = test_access.AccessTests.headers
 
+    async def test_contact_for_approved_browser_only(self):
+        self.enterContext(patch.object(station, "AUTO_LOGIN", True))
+        self.store.enrollment_email = "operator@example.org"
+        token, state = self.store.request("", "CT1ABC")
+        headers = dict(self.headers, Cookie=access.COOKIE + "=" + token)
+        async def info():
+            return await (await self.client.get("/access", headers=headers)).json()
+        self.assertNotIn("operator@example.org", str(await info()))
+        self.store.command(["approve",state["code"]])
+        self.assertEqual((await info())["enrollmentEmail"], "operator@example.org")
+        self.store.forget(token)
+        self.assertNotIn("operator@example.org", str(await info()))
+
     async def test_login(self):
         self.enterContext(patch.object(station,"AUTO_LOGIN",True))
         token, state = self.store.request("", "CT1ABC")

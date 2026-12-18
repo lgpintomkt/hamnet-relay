@@ -38,6 +38,10 @@ class Registry:
     def __init__(self, path, database):
         with open(path, "rb") as file:
             config = tomllib.load(file)
+        # Keep personal email out of the public contact response.
+        address = config.get("enrollment", {}).get("email", "")
+        self.enrollment_email = address if isinstance(address, str) and re.fullmatch(
+            r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}", address) else ""
         self.public = {"station": config["station"], "contact": config.get("contact", {})}
         # Gateways are backend delivery routes, not instructions for applicants.
         self.public["contact"].get("winlink", {}).pop("gateways", None)

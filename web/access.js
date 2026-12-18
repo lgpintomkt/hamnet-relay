@@ -25,8 +25,8 @@ window.stationAccess = function (connect) {
     }
     get("setup-hint").textContent = !licensed.checked
       ? "Confirm your licence above to enable the diagnostics option."
-      : privacy.checked ? "Continue with identified diagnostics."
-      : "Continue without callsign or account.";
+      : privacy.checked ? "QSO One will include your callsign and account in diagnostics."
+      : "QSO One will leave your callsign and account out of diagnostics.";
   }
   if (licensed && privacy) {
     licensed.onchange = privacy.onchange = syncSetup;
@@ -91,6 +91,42 @@ window.stationAccess = function (connect) {
       add("p", "Winlink · " + contact.winlink.address);
   }
 
+  function showEnrollment(data) {
+    const active = data.status === "approved" && data.autoLogin && !data.hasLogin;
+    get("enroll-help").hidden = !active;
+    get("auto-choice").hidden = !data.hasLogin;
+    get("legacy-note").hidden = !data.legacyLogin;
+    const link = get("enroll-mail"), area = get("enroll-text");
+    const ref = active ? data.browserRef : "";
+    const email = active ? data.enrollmentEmail : "";
+    get("browser-ref").textContent = active ? data.callsign + " · " + ref : "";
+    get("enroll-contact").textContent = active ? email || "your station operator" : "";
+    const subject = "WebDV enrollment request – " + data.callsign;
+    const message = active ? [
+      "Hello " + (data.station.operator || "WebDV team") + ",", "",
+      "Please send me the offline WebDV enrollment file for " + data.station.name + ".",
+      "Callsign: " + data.callsign, "Browser reference: " + ref, "",
+      "73,", data.callsign
+    ].join("\r\n") : "";
+    area.value = message;
+    link.hidden = !email;
+    if (email) link.href = "mailto:" + email + "?subject=" + encodeURIComponent(subject) +
+      "&body=" + encodeURIComponent(message);
+    else link.removeAttribute?.("href");
+    get("copy-status").textContent = "";
+    get("copy-enroll").onclick = async () => {
+      area.select();
+      let copied = false;
+      try {
+        if (window.isSecureContext && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(area.value);
+          copied = true;
+        } else copied = document.execCommand("copy");
+      } catch { /* The selected message is still available for manual copying. */ }
+      get("copy-status").textContent = copied ? "Message copied." : "Use your device’s Copy command on the selected text.";
+    };
+  }
+
   function render(data) {
     const previous = status;
     const box = get("save-login");
@@ -113,11 +149,10 @@ window.stationAccess = function (connect) {
       if (auto) {
         required = !!data.requireOtp;
         get("auto-box").hidden = !data.autoLogin || setup.hidden;
-        get("enroll-help").hidden = !data.autoLogin || !!data.hasLogin;
-        get("browser-ref").textContent = data.browserRef || "";
+        showEnrollment(data);
         if (saved !== !!data.hasLogin || previous !== "approved") resetLogin();
         saved = !!data.hasLogin;
-        get("auto-caption").textContent = saved ? "Use automatic login" : "Automatic login · enrollment required";
+
         get("remove-login").hidden = !saved && !data.legacyLogin;
         get("remove-login").textContent = saved ? "Delete saved login" : "Delete old HTTP login";
         syncSetup();
