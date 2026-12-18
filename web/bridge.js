@@ -17,7 +17,8 @@
       mic: s.levels.operator.count, micPeak: s.levels.operator.peak,
       output: s.levels.android.count, outputPeak: s.levels.android.peak,
     };
-    if (automatic) send(s, {levels: {...levels, tx: s.tx || 0, rx: s.rx || 0}});
+    if (automatic) send(s, {levels: {...levels, tx: s.tx || 0, rx: s.rx || 0,
+      decoded: s.decoded || 0, videoBytes: s.videoBytes || 0}});
     for (const [side, m] of Object.entries(s.levels)) {
       node(side + "-level").value = m.peak;
       node(side + "-count").textContent = m.count + " packets · peak " + m.peak;
@@ -31,13 +32,17 @@
     try {
       const stats = await s.pc.getStats();
       if (s !== current) return;
-      let sent = 0, received = 0;
+      let sent = 0, received = 0, decoded = 0, videoBytes = 0;
       stats.forEach(r => {
+        if ((r.kind || r.mediaType) === "video" && r.type === "inbound-rtp") {
+          decoded += r.framesDecoded || 0;
+          videoBytes += r.bytesReceived || 0;
+        }
         if ((r.kind || r.mediaType) !== "audio") return;
         if (r.type === "outbound-rtp") sent += r.packetsSent || 0;
         if (r.type === "inbound-rtp") received += r.packetsReceived || 0;
       });
-      s.tx = sent; s.rx = received;
+      s.tx = sent; s.rx = received; s.decoded = decoded; s.videoBytes = videoBytes;
       node("transport").textContent = line + " · Audio packets to Android " + sent +
         " · from Android " + received;
     } catch { /* Some browsers limit stats. Packet meters still work. */ }
@@ -49,6 +54,7 @@
     clearInterval(current.timer);
     node("levels").hidden = true;
     if (current.sink) current.sink.srcObject = null;
+    if (current.video) current.video.srcObject = null;
     current.pipe.close();
     current.out.stream.getTracks().forEach(t => t.stop());
     current.pc.close();
@@ -64,7 +70,52 @@
     end();
     status("Audio failed · " + reason + ". Check the station and reconnect.");
   }
-  function start(key) {
+  function watch(s, track) {
+    const v = document.createElement("video");
+    if (!v.requestVideoFrameCallback) return;
+    if (s.video) s.video.srcObject = null;
+    s.video = v;
+    s.lastFrame = undefined;
+    v.muted = v.playsInline = true;
+    v.srcObject = new MediaStream([track]);
+    const tick = () => {
+      if (s !== current || s.video !== v || track.readyState === "ended") return;
+      if (s.lastFrame === undefined) send(s, {video: true});
+      s.lastFrame = performance.now();
+      v.requestVideoFrameCallback(tick);
+    };
+    v.requestVideoFrameCallback(tick);
+    v.play().catch(() => {}); // No decoded frames means automatic PNG fallback.
+  }
+
+  async function picture(s, m) {
+    if (s.encoding || !/^00[a-f0-9]{32}$/.test(m.pull)) return;
+    const token = Uint8Array.from(m.pull.match(/../g), x => parseInt(x, 16));
+    const v = s.video;
+    s.encoding = true;
+    let jpeg;
+    try {
+      if (!v || s.lastFrame === undefined || v.readyState < 2 || !v.videoWidth || !v.videoHeight ||
+          performance.now() - s.lastFrame > 1500 || socket.bufferedAmount > 8192) return;
+      const canvas = s.canvas ||= document.createElement("canvas");
+      const scale = Math.min(1, m.width / v.videoWidth, 1200 / v.videoHeight);
+      const w = Math.round(v.videoWidth * scale), h = Math.round(v.videoHeight * scale);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      canvas.getContext("2d", {alpha: false}).drawImage(v, 0, 0, w, h);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", m.quality));
+      if (blob?.type === "image/jpeg" && blob.size <= 98304) jpeg = blob;
+    } catch { /* An empty reply requests a fresh ADB screenshot. */ }
+    finally {
+      s.encoding = false;
+      if (s === current && socket.readyState === 1)
+        socket.send(new Blob(jpeg && s.video === v ? [token, jpeg] : [token]));
+    }
+  }
+
+  function start(key, display) {
     end();
     status("Linking Android audio…");
     const pc = new RTCPeerConnection({iceServers: []});
@@ -89,7 +140,9 @@
     s.timer = setInterval(() => refresh(s), 750);
     s.channel = pc.createDataChannel("input-channel");
     pc.ontrack = ({track}) => {
-      if (s !== current || track.kind !== "audio") return;
+      if (s !== current) return;
+      if (display && track.kind === "video") return watch(s, track);
+      if (track.kind !== "audio") return;
       const stream = new MediaStream([track]);
       // Keep remote WebRTC playout active for Web Audio without local monitoring.
       s.sink ||= document.createElement("audio");
@@ -173,7 +226,11 @@
           return;
         }
         const m = JSON.parse(data);
-        if (m.start) return start(m.start);
+        if (m.start) return start(m.start, m.display);
+        if (m.pull && current && current.key === m.session) {
+          void picture(current, m);
+          return;
+        }
         if (m.end && current?.key === m.end) {
           end();
           status("Ready · Waiting for a remote session");

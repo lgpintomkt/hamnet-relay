@@ -1,0 +1,150 @@
+From c438cbcfd2d3ef3b125464b272acf9ccd55cdf23 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Thu, 17 Dec 2026 02:51:54 +0000
+Subject: [PATCH] feat(web): guide operators through browser microphone setup
+ and testing
+
+---
+ docs/hamnet-http.md |  2 +-
+ docs/voice.md       |  8 +++++++-
+ test_mic_setup.cjs  | 23 +++++++++++++++++++++++
+ web/app.js          |  6 ++++++
+ web/index.html      |  1 +
+ web/mic-check.html  |  7 +++++++
+ web/mic-check.js    | 32 ++++++++++++++++++++++++++++++++
+ 7 files changed, 77 insertions(+), 2 deletions(-)
+ create mode 100644 test_mic_setup.cjs
+
+diff --git a/docs/hamnet-http.md b/docs/hamnet-http.md
+index 599daca..0667940 100644
+--- a/docs/hamnet-http.md
++++ b/docs/hamnet-http.md
+@@ -29,3 +29,3 @@ In Firefox on another HAMNET connection, compare [hostname health](http://cr7cke
+ 
+-After approval, the HAMNET profile sends an Android screen image over the existing WebSocket, then updates at most once per second. It skips unchanged images, keeps only a digest for comparison, and writes no screenshots to disk. RF bandwidth depends on display size and activity. Test with taps, the Android on-screen keyboard and Back. Disconnect to release the guest. For optional two-way audio and press-and-hold controls see [WebDV voice](voice.md). Direct HTTP pages cannot capture microphone input. Swipe gestures and full-motion video remain unavailable in this profile. Localhost and HTTPS retain WebRTC. If a browser blocks local playback, choose **Start video**.
++After approval, the HAMNET profile sends an Android screen image over the existing WebSocket, then updates at most once per second. It skips unchanged images, keeps only a digest for comparison, and writes no screenshots to disk. RF bandwidth depends on display size and activity. Test with taps, the Android on-screen keyboard and Back. Disconnect to release the guest. For optional two-way audio and press-and-hold controls see [WebDV voice](voice.md). Use the microphone setup link to check browser support. Ordinary HTTP origins require a browser exception for capture. Full-motion video remains unavailable in this profile. Localhost and HTTPS retain WebRTC. If a browser blocks local playback, choose **Start video**.
+ 
+diff --git a/docs/voice.md b/docs/voice.md
+index 4e9fbbd..c62b563 100644
+--- a/docs/voice.md
++++ b/docs/voice.md
+@@ -16,3 +16,3 @@ Relay still uses HTTP port 80 on HAMNET. Audio travels on a second plain WebSock
+ 3. Verify the requesting operator independently and approve the helper's new browser code in another WSL terminal with `sudo bash wsl.sh pending` and `sudo bash wsl.sh approve 01234567` using the actual code. The bridge should show **Connected to Android**. It returns to waiting on disconnect. Restart it after restarting the backend.
+-4. Operators who connect directly over HAMNET HTTP can listen when the bridge is active. The microphone needs the local helper. Without the bridge, the screen and tap controls remain available.
++4. Operators who connect directly over HAMNET HTTP can listen when the bridge is active. Use the browser check below to determine whether the optional helper is needed. Without the bridge, the screen and tap controls remain available.
+ 
+@@ -20,2 +20,8 @@ Relay still uses HTTP port 80 on HAMNET. Audio travels on a second plain WebSock
+ 
++### Browser-only access
++
++Start the station bridge as above. Open the HAMNET station directly and choose **Set up microphone** or **Test microphone** before connecting. The check runs locally for five seconds and does not start Android. Desktop Firefox with a hostname exception has been confirmed by the operator on CR7CKE-2. The browser still needs permission. Exceptions do not encrypt HTTP or authenticate the station. Use an isolated test profile and remove the exception after testing. No helper is needed if the check works. Connect, enable audio and select **Mic off** to start sharing. Use QSO One's PTT.
++
++### Optional helper
++
+ The helper runs on the same device as the microphone. Extract the operator ZIP or use the repository root. It needs Python 3.9 or later and no additional packages. This build targets CR7CKE-2 and its dedicated IPv4 address. For another deployment edit HOST and ADDRESS in operator_voice.py before distributing the helper.
+diff --git a/test_mic_setup.cjs b/test_mic_setup.cjs
+new file mode 100644
+index 0000000..16032f0
+--- /dev/null
++++ b/test_mic_setup.cjs
+@@ -0,0 +1,23 @@
++const test = require("node:test");
++const assert = require("node:assert/strict");
++const vm = require("node:vm");
++const fs = require("node:fs");
++function setup(userAgent, secure = false) {
++  const elements = {};
++  class AudioContext {}
++  AudioContext.prototype.audioWorklet = {};
++  const window = { isSecureContext: secure, AudioContext, AudioWorkletNode: class {} };
++  vm.runInNewContext(fs.readFileSync("web/mic-check.js", "utf8"), {
++    document: {querySelector: id => elements[id] ||= {}},
++    location: new URL("http://cr7cke-2.wg.hamnet.cloud/mic-check.html"),
++    navigator: {userAgent, mediaDevices: {getUserMedia() { throw Error("unexpected capture"); }}},
++    window, AudioContext,
++  });
++  return elements;
++}
++test("setup uses the station hostname for Firefox and exact origin for Chromium", () => {
++  assert.equal(setup("Firefox/150")["#setting"].textContent, "cr7cke-2.wg.hamnet.cloud");
++  assert.equal(setup("Chrome/140")["#setting"].textContent, "http://cr7cke-2.wg.hamnet.cloud");
++  assert.equal(setup("iPhone Safari").button.hidden, true);
++  assert.equal(typeof setup("Firefox/150", true).button.onclick, "function");
++});
+diff --git a/web/app.js b/web/app.js
+index 4910129..c503c07 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -590,2 +590,8 @@ if (tunnel) {
+   $("#connect").firstChild.textContent = "Request session ";
++  if (!operator) {
++    $("#mic-options").hidden = false;
++    $("#mic-options a").textContent = window.isSecureContext &&
++      navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode
++      ? "Test microphone" : "Set up microphone";
++  }
+   window.stationAccess?.(connect);
+diff --git a/web/index.html b/web/index.html
+index dd79d51..49d0a70 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -136,2 +136,3 @@
+         </button>
++        <p id="mic-options" hidden><a href="/mic-check.html">Microphone setup</a></p>
+         <button id="forget-browser" hidden>Forget this browser</button>
+diff --git a/web/mic-check.html b/web/mic-check.html
+index fad6a18..9767b20 100644
+--- a/web/mic-check.html
++++ b/web/mic-check.html
+@@ -14,2 +14,9 @@
+     <p id="result" role="status">Speak for five seconds. Audio stays on this device.</p>
++    <section id="setup" hidden>
++      <h2 id="method"></h2>
++      <p id="steps"></p>
++      <code id="setting"></code>
++      <p id="apply"></p>
++      <p id="caution" hidden>Use a dedicated test profile. The exception lets this HTTP site request microphone access. Anyone able to change traffic could alter the page. Remove the exception after testing.</p>
++    </section>
+     <meter min="0" max="1" value="0" aria-label="Microphone input level"></meter>
+diff --git a/web/mic-check.js b/web/mic-check.js
+index 4938ca0..c6a4211 100644
+--- a/web/mic-check.js
++++ b/web/mic-check.js
+@@ -5,2 +5,34 @@
+   const result = text => { document.querySelector("#result").textContent = text; };
++  const ready = window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
++    window.AudioWorkletNode && window.AudioContext && "audioWorklet" in AudioContext.prototype;
++  if (!ready) {
++    const set = (id, value) => { document.querySelector("#" + id).textContent = value; };
++    document.querySelector("#setup").hidden = false;
++    button.hidden = meter.hidden = true;
++    const ua = navigator.userAgent;
++    const ios = /iPhone|iPad|iPod/.test(ua) ||
++      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
++    result("Live microphone input is unavailable in this browser configuration.");
++    if (ios) {
++      set("method", "iPhone or iPad");
++      set("steps", "You can still listen and control Android. For live microphone input, try desktop Firefox.");
++    } else if (!window.isSecureContext && /Firefox\//.test(ua) && !/Android/.test(ua)) {
++      document.querySelector("#caution").hidden = false;
++      set("method", "Firefox desktop");
++      set("steps", "Open about:config in a new tab. Find dom.securecontext.allowlist and add this hostname to the comma-separated list. Keep any existing entries.");
++      set("setting", location.hostname);
++      set("apply", "Restart Firefox and return to this page using the same hostname.");
++    } else if (!window.isSecureContext && /Chrome\//.test(ua)) {
++      document.querySelector("#caution").hidden = false;
++      set("method", "Chromium browser");
++      const flags = /Edg\//.test(ua) ? "edge://flags" : "chrome://flags";
++      set("steps", "If available, open " + flags + "/#unsafely-treat-insecure-origin-as-secure and add only this station origin to the list.");
++      set("setting", location.origin);
++      set("apply", "Enable the setting, relaunch and return to this page. If unavailable, try desktop Firefox.");
++    } else {
++      set("method", "Browser support");
++      set("steps", "Relay needs microphone capture and AudioWorklet. Try an up-to-date desktop Firefox profile with HAMNET access.");
++    }
++    return;
++  }
+   let active;
+-- 
+2.56.1
+

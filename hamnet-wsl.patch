@@ -1,0 +1,405 @@
+From bed96ee08458e9bbbecfd6880dbefca9d78c8d0c Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Wed, 16 Dec 2026 18:14:16 +0000
+Subject: [PATCH] Build fresh Android for WSL and install QSO One per
+ disposable guest
+
+---
+ check_wsl.py             | 52 ++++++++++++++++++++++++++++++++++++++++
+ deploy/wsl/.dockerignore |  2 ++
+ deploy/wsl/Dockerfile    | 10 ++++++++
+ deploy/wsl/boot.sh       | 31 ++++++++++++++++++++++++
+ deploy/wsl/media.yaml    |  5 ++++
+ docs/station.md          |  2 ++
+ docs/wsl.md              | 40 +++++++++++++++++++++++++++++++
+ guest_manager.py         | 37 ++++++++++++++++++++++------
+ test_check_wsl.py        | 27 +++++++++++++++++++++
+ test_guest_manager.py    | 24 ++++++++++++++++++-
+ wsl.sh                   | 30 +++++++++++++++++++++++
+ 11 files changed, 252 insertions(+), 8 deletions(-)
+ create mode 100644 check_wsl.py
+ create mode 100644 deploy/wsl/.dockerignore
+ create mode 100644 deploy/wsl/Dockerfile
+ create mode 100644 deploy/wsl/boot.sh
+ create mode 100644 deploy/wsl/media.yaml
+ create mode 100644 docs/wsl.md
+ create mode 100644 test_check_wsl.py
+ create mode 100644 wsl.sh
+
+diff --git a/check_wsl.py b/check_wsl.py
+new file mode 100644
+index 0000000..e789113
+--- /dev/null
++++ b/check_wsl.py
+@@ -0,0 +1,52 @@
++"""Run locally with the WSL manager running and all browser clients closed."""
++import re
++import socket
++import time
++import uuid
++from contextlib import contextmanager
++
++from guest_manager import NAME, SERIAL, SOCKET, run
++
++ADB = "/relay-base/bin/adb"
++
++
++def shell(*args):
++    return run("exec", NAME, ADB, "-s", SERIAL, "shell", *args)
++
++
++@contextmanager
++def session():
++    with socket.socket(socket.AF_UNIX) as sock:
++        sock.settimeout(240)
++        sock.connect(str(SOCKET))
++        with sock.makefile("rb") as stream:
++            if stream.readline() != b"READY\n":
++                raise RuntimeError("Cold boot failed. Check the manager terminal.")
++            boot = shell("cat", "/proc/sys/kernel/random/boot_id")
++            if not re.fullmatch(r"[a-f0-9-]{36}", boot):
++                raise RuntimeError("Cannot read Android boot ID")
++            yield boot
++    for _ in range(60):
++        if not run("ps", "-aq", "--filter", f"name=^/{NAME}$"):
++            return
++        time.sleep(1)
++    raise RuntimeError("Guest was not removed")
++
++
++def check():
++    marker = "/data/local/tmp/relay-" + uuid.uuid4().hex
++    print("Starting first guest", flush=True)
++    with session() as first:
++        if shell(f"echo test > {marker} && cat {marker}") != "test":
++            raise RuntimeError("Could not verify test file")
++    print("Starting second guest", flush=True)
++    with session() as second:
++        if first == second:
++            raise RuntimeError("Android boot ID was reused")
++        if shell(f"cd /data/local/tmp && test ! -e {marker} && echo clean") != "clean":
++            raise RuntimeError("Guest storage isolation failed")
++    print("PASS: two boot IDs, test file absent, both containers removed")
++
++
++if __name__ == "__main__":
++    check()
+diff --git a/deploy/wsl/.dockerignore b/deploy/wsl/.dockerignore
+new file mode 100644
+index 0000000..c1f5db1
+--- /dev/null
++++ b/deploy/wsl/.dockerignore
+@@ -0,0 +1,2 @@
++*
++!boot.sh
+diff --git a/deploy/wsl/Dockerfile b/deploy/wsl/Dockerfile
+new file mode 100644
+index 0000000..93d46d6
+--- /dev/null
++++ b/deploy/wsl/Dockerfile
+@@ -0,0 +1,10 @@
++FROM hamnet-cuttlefish:local
++USER root
++ARG ANDROID_BUILD=aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug
++# No legacy host files or operator data enter this build.
++RUN mkdir /relay-base && cvd fetch --default_build="$ANDROID_BUILD" --target_directory=/relay-base \
++    && test -x /relay-base/bin/adb && test -s /relay-base/super.img \
++    && test -s /relay-base/userdata.img && test -x /root/run_services.sh
++COPY boot.sh /usr/local/bin/relay-boot
++LABEL org.hamnet-relay.wsl="1"
++ENTRYPOINT ["/bin/bash","/usr/local/bin/relay-boot"]
+diff --git a/deploy/wsl/boot.sh b/deploy/wsl/boot.sh
+new file mode 100644
+index 0000000..44d72bf
+--- /dev/null
++++ b/deploy/wsl/boot.sh
+@@ -0,0 +1,31 @@
++#!/bin/bash
++set -euo pipefail
++# All Android writes go into this container's disposable filesystem.
++# Preserve the orchestration image's system services and its cvd executable.
++echo services > /run/relay-step
++/root/run_services.sh &
++services=$!
++for i in {1..60}; do
++    kill -0 "$services"
++    if (echo >/dev/tcp/127.0.0.1/1443) 2>/dev/null; then break; fi
++    sleep 1
++done
++echo create > /run/relay-step
++cvd create --host_path=/relay-base --product_path=/relay-base --start_webrtc=true --report_anonymous_usage_stats=n
++echo android > /run/relay-step
++adb=/relay-base/bin/adb
++serial=127.0.0.1:6520
++for i in {1..120}; do
++    "$adb" connect "$serial" >/dev/null 2>&1 || true
++    if [[ $("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null) == 1 ]]; then
++        echo install > /run/relay-step
++        "$adb" -s "$serial" install /relay.apk
++        "$adb" -s "$serial" shell pm path com.qsoone.qso_one | grep -q '^package:'
++        echo ready > /run/relay-step
++        touch /run/relay-installed
++        wait "$services"
++        exit 1
++    fi
++    sleep 1
++done
++exit 1
+diff --git a/deploy/wsl/media.yaml b/deploy/wsl/media.yaml
+new file mode 100644
+index 0000000..2d717be
+--- /dev/null
++++ b/deploy/wsl/media.yaml
+@@ -0,0 +1,5 @@
++services:
++  backend:
++    ports:
++      - "127.0.0.1:15550-15558:15550-15558/tcp"
++      - "127.0.0.1:15550-15558:15550-15558/udp"
+diff --git a/docs/station.md b/docs/station.md
+index de3d918..518180a 100644
+--- a/docs/station.md
++++ b/docs/station.md
+@@ -1,5 +1,7 @@
+ # Run a disposable station
+ 
++For an Ubuntu WSL host with hamnet-cuttlefish:local and a separate QSO One APK, follow the [WSL build and test guide](wsl.md) instead of the generic image setup below.
++
+ Use a dedicated Linux Docker host with KVM, TUN, Compose v2 and Python 3.11+. Keep the existing relay-android container separate. This configuration replaces the old Relay Compose services when started. Schedule downtime and stop any previous Relay frontend first.
+ 
+ ## Prepare a clean image
+diff --git a/docs/wsl.md b/docs/wsl.md
+new file mode 100644
+index 0000000..3ec1e97
+--- /dev/null
++++ b/docs/wsl.md
+@@ -0,0 +1,40 @@
++# Commission a disposable WSL station
++
++Use this profile for the local hamnet-cuttlefish:local orchestration image on x86-64 Ubuntu WSL with Docker Engine, Compose v2 and Python 3.11+. The legacy station can stay stopped. Leave its container and ~/hamnet-relay/android/images intact. Run from a separate checkout on the Linux filesystem. Review the scripts before running them with sudo.
++
++## Build once
++
++Keep a trusted QSO One APK at ~/hamnet-relay/apk/qsoone.apk. The following command builds hamnet-relay-clean:wsl from your local orchestration image. It downloads new [Android images and matching host tools](https://github.com/google/android-cuttlefish/blob/main/docs/GettingStarted.md) using the station's Internet connection. Allow space for several gigabytes of downloads, expanded image layers and a running guest. Docker build cache may reuse a previous fetch. To pin a particular upstream build, supply ANDROID_BUILD as a build ID/target pair via sudo.
++
++```bash
++df -h ~
++sudo bash wsl.sh build
++```
++
++The build context excludes your Android files and APK. Every boot uses a new container writable layer. The manager passes through KVM, TUN, vhost-net and vhost-vsock, mounts only the APK read-only and waits for a successful install and the expected device ID. Keep the clean image local. Never replace it with a commit of a running station.
++
++## Local test
++
++Close all Relay tabs and stop the old station first. The next command recreates the relay-pwa Compose services. Keep this terminal open.
++
++```bash
++sudo bash wsl.sh start
++```
++
++From another Ubuntu terminal in the same checkout run the check with no browsers connected.
++
++```bash
++sudo python3 check_wsl.py
++```
++
++This requests two leases directly from the manager. It verifies distinct boot IDs, absence of a marker on the second device, and removal after each lease. It does not test the PWA or prove absence of remote account state. At http://localhost:9443 test the actual login screen, touch, audio and microphone. Disconnect, wait for cleanup and reconnect. Verify that sign-in is required again. Repeat after closing the tab and after network loss. Watch the manager terminal for services, create, android, install and ready stages. If a guest exits early, check the installed cvd version, services, device access and launch options. While booting you can inspect progress with sudo docker exec hamnet-relay-disposable cvd fleet. The manager allows 180 seconds per boot.
++
++To stop, close the PWA and press Ctrl+C in the manager terminal, then run:
++
++```bash
++sudo bash wsl.sh stop
++```
++
++## Network limits
++
++This profile binds the original media port range (15550–15558 TCP and UDP) on loopback. Windows forwarding and browser ICE connectivity must be tested separately. The original Cuttlefish UI and ADB ports are not published. If services cannot start, check port conflicts and the original container's capabilities. The [station guide](station.md) covers authenticated remote access. The generic systemd example does not set the WSL profile's environment. Keep the station private until you configure HTTPS, client authentication, WireGuard routing and media reachability.
+diff --git a/guest_manager.py b/guest_manager.py
+index 9dc448e..337f001 100644
+--- a/guest_manager.py
++++ b/guest_manager.py
+@@ -31,23 +31,30 @@ def discard():
+         run("rm", "-fv", ids)
+ 
+ 
+-def launch(image):
++def launch(image, apk=None):
+     backend = run("compose", "ps", "-q", "backend")
+     if not re.fullmatch("[a-f0-9]{12,64}", backend):
+         raise RuntimeError("Expected one running Relay backend")
++    options = []
++    if apk:
++        options = ["--device", "/dev/vhost-net", "--device", "/dev/vhost-vsock",
++                   "--mount", f"type=bind,src={apk},dst=/relay.apk,readonly"]
+     return run("run", "-d", "--pull=never", "--name", NAME, "--label", LABEL,
+                "--network", "container:" + backend, "--device", "/dev/kvm",
+                "--device", "/dev/net/tun", "--cap-add", "NET_ADMIN",
+-               "--log-driver", "none", image, timeout=60)
++               "--log-driver", "none", *options, image, timeout=60)
+ 
+ 
+-def ready(cid, device):
++def ready(cid, device, apk=None):
+     if run("inspect", "-f", "{{.State.Running}}", cid) != "true":
+         raise RuntimeError("Guest exited")
+     try:
+-        run("exec", cid, ADB, "connect", SERIAL, timeout=5)
++        if apk:
++            run("exec", cid, "test", "-f", "/run/relay-installed", timeout=5)
++        binary = "/relay-base/bin/adb" if apk else ADB
++        run("exec", cid, binary, "connect", SERIAL, timeout=5)
+         def adb(*args):
+-            return run("exec", cid, ADB, "-s", SERIAL, "shell", *args, timeout=5)
++            return run("exec", cid, binary, "-s", SERIAL, "shell", *args, timeout=5)
+         if adb("getprop", "sys.boot_completed") != "1":
+             return False
+         if not adb("pm", "path", "com.qsoone.qso_one").startswith("package:"):
+@@ -65,12 +72,22 @@ class Lease(socketserver.BaseRequestHandler):
+             return
+         discard()
+         try:
+-            cid = launch(self.server.image)
++            apk = getattr(self.server, "apk", None)
++            cid = launch(self.server.image, apk)
+             deadline = time.monotonic() + 180
++            last_step = None
+             while time.monotonic() < deadline:
+                 if select.select([sock], [], [], 1)[0]:
+                     return
+-                if ready(cid, self.server.device):
++                if apk:
++                    try:
++                        step = run("exec", cid, "cat", "/run/relay-step", timeout=5)
++                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
++                        step = "starting"
++                    if step != last_step and step in {"starting", "services", "create", "android", "install", "ready"}:
++                        print("WSL guest stage:", step, flush=True)
++                        last_step = step
++                if ready(cid, self.server.device, apk):
+                     sock.sendall(b"READY\n")
+                     sock.recv(1)  # EOF, even if the backend crashed
+                     return
+@@ -93,6 +110,12 @@ if __name__ == "__main__":
+     with socketserver.UnixStreamServer(str(SOCKET), Lease) as server:
+         os.chown(SOCKET, 0, 10001)
+         SOCKET.chmod(0o660)
++        server.apk = os.environ.get("RELAY_APK")
++        if server.apk:
++            path = Path(server.apk).resolve(strict=True)
++            if not path.is_file() or "," in str(path):
++                raise ValueError("Invalid RELAY_APK file")
++            server.apk = str(path)
+         server.image = image
+         server.device = os.environ.get("CVD_ID", "cvd_1-1-1")
+         server.serve_forever()
+diff --git a/test_check_wsl.py b/test_check_wsl.py
+new file mode 100644
+index 0000000..36ce8a8
+--- /dev/null
++++ b/test_check_wsl.py
+@@ -0,0 +1,27 @@
++import unittest
++from contextlib import contextmanager
++from unittest.mock import patch
++
++import check_wsl
++
++
++class TestIsolationCheck(unittest.TestCase):
++    def simulate(self, boots, marker):
++        @contextmanager
++        def fake_session():
++            yield next(boots)
++        with patch.object(check_wsl, "session", fake_session), patch.object(
++            check_wsl, "shell", side_effect=["test", marker]
++        ), patch("builtins.print"):
++            check_wsl.check()
++
++    def test_reused_boot(self):
++        with self.assertRaisesRegex(RuntimeError, "boot ID"):
++            self.simulate(iter(["one", "one"]), "clean")
++
++    def test_retained_file(self):
++        with self.assertRaisesRegex(RuntimeError, "storage"):
++            self.simulate(iter(["one", "two"]), "")
++
++    def test_clean(self):
++        self.simulate(iter(["one", "two"]), "clean")
+diff --git a/test_guest_manager.py b/test_guest_manager.py
+index 1851522..e40f349 100644
+--- a/test_guest_manager.py
++++ b/test_guest_manager.py
+@@ -12,7 +12,7 @@ class TestManager(unittest.TestCase):
+         events = []
+         with (
+             patch.object(manager, "discard", side_effect=lambda: events.append("discard")),
+-            patch.object(manager, "launch", side_effect=lambda image: events.append(image)),
++            patch.object(manager, "launch", side_effect=lambda image, apk: events.append(image)),
+             patch.object(manager, "ready", return_value=True),
+             patch.object(manager.select, "select", return_value=([], [], [])),
+         ):
+@@ -42,3 +42,25 @@ class TestManager(unittest.TestCase):
+             self.assertEqual(args[0], "run")
+             self.assertEqual(args[-1], "clean")
+             self.assertFalse({"--mount", "-v", "--volumes-from", "relay-android"} & set(args))
++
++    def test_wsl_mounts_only_the_apk(self):
++        with patch.object(manager, "run", side_effect=["b" * 64, "new"]) as run:
++            manager.launch("clean", "/opt/qsoone.apk")
++            args = run.call_args.args
++            self.assertEqual(args.count("--mount"), 1)
++            self.assertIn("type=bind,src=/opt/qsoone.apk,dst=/relay.apk,readonly", args)
++            self.assertEqual(args.count("--device"), 4)
++            self.assertNotIn("--privileged", args)
++
++    def test_install_required(self):
++        from subprocess import CalledProcessError
++        with patch.object(manager, "run", side_effect=["true", CalledProcessError(1, "test")]):
++            self.assertFalse(manager.ready("id", "cvd_1-1-1", "/opt/qsoone.apk"))
++
++    def test_wsl_readiness(self):
++        responses = ["true", "", "connected", "1", "package:/data/app/base.apk",
++                     '{"webrtc_device_id":"cvd_1-1-1"}']
++        with patch.object(manager, "run", side_effect=responses) as run:
++            self.assertTrue(manager.ready("id", "cvd_1-1-1", "/opt/qsoone.apk"))
++            self.assertIn("/run/relay-installed", run.call_args_list[1].args)
++            self.assertIn("/relay-base/bin/adb", run.call_args_list[2].args)
+diff --git a/wsl.sh b/wsl.sh
+new file mode 100644
+index 0000000..07e2ad4
+--- /dev/null
++++ b/wsl.sh
+@@ -0,0 +1,30 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")"
++export ANDROID_IMAGE=hamnet-relay-clean:wsl
++export COMPOSE_FILE=compose.yaml:deploy/wsl/media.yaml
++export CVD_ID=cvd_1-1-1
++if [[ -n ${SUDO_USER:-} ]]; then operator_home=$(getent passwd "$SUDO_USER" | cut -d: -f6); fi
++export RELAY_APK="${RELAY_APK:-${operator_home:-$HOME}/hamnet-relay/apk/qsoone.apk}"
++case "${1:-}" in
++  build)
++    docker image inspect hamnet-cuttlefish:local >/dev/null
++    docker build -t "$ANDROID_IMAGE" --build-arg ANDROID_BUILD="${ANDROID_BUILD:-aosp-android-latest-release/aosp_cf_x86_64_only_phone-userdebug}" deploy/wsl
++    ;;
++  start)
++    [[ -s "$RELAY_APK" ]] || { echo "Missing QSO One APK at $RELAY_APK" >&2; exit 1; }
++    for dev in kvm net/tun vhost-net vhost-vsock; do
++        [[ -c /dev/$dev ]] || { echo "Missing /dev/$dev" >&2; exit 1; }
++    done
++    [[ $(docker image inspect -f '{{index .Config.Labels "org.hamnet-relay.wsl"}}' "$ANDROID_IMAGE") == 1 ]]
++    if [[ $(docker inspect -f '{{.State.Running}}' relay-android 2>/dev/null || true) == true ]]; then
++        echo "Stop relay-android first to free the station ports." >&2; exit 1
++    fi
++    exec bash start.sh
++    ;;
++  stop)
++    python3 guest_manager.py --cleanup
++    docker compose down
++    ;;
++  *) echo "Use sudo bash wsl.sh build, start or stop" >&2; exit 2 ;;
++esac
+-- 
+2.56.1
+

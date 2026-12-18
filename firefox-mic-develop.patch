@@ -1,0 +1,48 @@
+diff --git a/web/mic-check.js b/web/mic-check.js
+index fed4ca57c3a848bba0031e3008b1dd05aa73e5f0..1cb54477cd0d3e5db6ade5c0b5ab5fcc3d96acdf 100644
+--- a/web/mic-check.js
++++ b/web/mic-check.js
+@@ -5,7 +5,8 @@
+     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+   const remote = location.protocol === "http:" &&
+     !["localhost", "127.0.0.1"].includes(location.hostname);
+-  const firefox = /Firefox\//.test(ua) && !/Android/.test(ua);
++  const android = /Android/.test(ua);
++  const firefox = /Firefox\//.test(ua);
+   const chromium = /Chrome\/|Edg\//.test(ua);
+   const ready = window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
+     window.AudioWorkletNode && window.AudioContext && "audioWorklet" in AudioContext.prototype;
+@@ -16,14 +17,19 @@
+   guide.hidden = !remote && (inDialog || !!ready);
+   guide.open = !ready && !inDialog;
+   set("guide-label", window.isSecureContext ? "Review browser settings" : "Set up this browser");
++  const recommendation =
++    "We recommend Firefox on desktop and Firefox Nightly on Android. " +
++    "Both offer the same dom.securecontext.allowlist preference in about:config. " +
++    "Standard Firefox for Android does not expose about:config.";
+   if (ios) {
+     set("method", "iPhone or iPad");
+     set("steps", "Safari has no equivalent station exception. Adding Relay to the Home Screen does not enable HTTP microphone access.");
+   } else if (remote && (firefox || chromium)) {
+     node("caution").hidden = false;
+-    set("method", firefox ? "Firefox desktop" : "Chromium browser");
++    const firefoxName = android ? "Firefox Nightly for Android" : "Firefox desktop";
++    set("method", firefox ? firefoxName : "Chromium browser");
+     if (firefox) {
+-      set("steps", "1. Open a new tab, type about:config and press Enter. Accept the warning.\n2. Search for dom.securecontext.allowlist. Edit the existing string, keeping any other entries. Add a comma if the list already contains a hostname.\n3. Append only this hostname, without http:// or a trailing slash.");
++      set("steps", "1. In " + firefoxName + ", open a new tab and enter about:config. Accept the warning if prompted.\n2. Search for dom.securecontext.allowlist. Edit the existing string, keeping any other entries. Add a comma if the list already contains a hostname.\n3. Append only this hostname, without http:// or a trailing slash.");
+       set("setting", location.hostname);
+       set("apply", "4. Save with the checkmark. Restart Firefox and reopen this station using that hostname.");
+       set("undo", "To undo, remove only this hostname from dom.securecontext.allowlist and restart Firefox.");
+@@ -37,7 +43,10 @@
+     set("verify", "5. For voice, open Microphone setup and choose Test microphone. Allow access when asked. For installation, choose Install app in Relay. The browser decides whether to offer installation.");
+   } else {
+     set("method", "Browser support");
+-    set("steps", "Relay needs microphone capture and AudioWorklet. Try an up-to-date desktop Firefox profile with HAMNET access.");
++    set("steps", "Relay needs microphone capture and AudioWorklet. Use a browser with HAMNET access.");
++  }
++  if (!ios) {
++    set("steps", recommendation + "\n\n" + node("steps").textContent);
+   }
+   if (inDialog) return;
+   const meter = document.querySelector("meter");

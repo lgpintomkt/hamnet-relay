@@ -1,0 +1,449 @@
+From 8cc54b611b7c6c5934d74c17eb89df5a2b9b543b Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Thu, 17 Dec 2026 03:27:15 +0000
+Subject: [PATCH] fix(voice): request the microphone on approved connections
+ and enable QSO One recording
+
+---
+ deploy/wsl/boot.sh |   3 ++
+ test_join_mic.cjs  | 126 +++++++++++++++++++++++++++++++++++++++++++
+ web/access.js      |  13 ++++-
+ web/app.js         |  14 +++--
+ web/index.html     |   4 ++
+ web/style.css      |  10 ++++
+ web/voice.js       | 129 ++++++++++++++++++++++++++++++++++++++-------
+ 7 files changed, 276 insertions(+), 23 deletions(-)
+ create mode 100644 test_join_mic.cjs
+
+diff --git a/deploy/wsl/boot.sh b/deploy/wsl/boot.sh
+index 44d72bf..c714679 100644
+--- a/deploy/wsl/boot.sh
++++ b/deploy/wsl/boot.sh
+@@ -22,4 +22,7 @@ for i in {1..120}; do
+         "$adb" -s "$serial" install /relay.apk
+         "$adb" -s "$serial" shell pm path com.qsoone.qso_one | grep -q '^package:'
++        # Only the disposable guest. The browser asks the operator separately.
++        "$adb" -s "$serial" shell pm grant com.qsoone.qso_one android.permission.RECORD_AUDIO ||
++            echo "QSO One may need microphone permission in Android" >&2
+         echo ready > /run/relay-step
+         touch /run/relay-installed
+diff --git a/test_join_mic.cjs b/test_join_mic.cjs
+new file mode 100644
+index 0000000..a94e1bd
+--- /dev/null
++++ b/test_join_mic.cjs
+@@ -0,0 +1,126 @@
++const test = require("node:test");
++const assert = require("node:assert/strict");
++const vm = require("node:vm");
++const fs = require("node:fs");
++const tick = () => new Promise(resolve => setImmediate(resolve));
++
++async function setup({checked = true, status = "approved", delayed, deny} = {}) {
++  const elements = {}, sockets = [], events = {}, calls = [];
++  const node = id => elements[id] ||= {
++    firstChild: {}, style: {}, classList: {add(){}, remove(){}, toggle(){}},
++    replaceChildren(){}, setAttribute(){}, focus(){}, getContext: () => ({drawImage(){}}),
++  };
++  node("share-mic").checked = checked;
++  const document = {
++    hidden: false, body: node("body"), getElementById: node,
++    querySelector: id => node(id.replace(/^#/, "")),
++    addEventListener(name, fn) { (events[name] ||= new Set()).add(fn); },
++    removeEventListener(name, fn) { events[name]?.delete(fn); },
++  };
++  const window = {isSecureContext: true, addEventListener(){}, removeEventListener(){},
++    AudioWorkletNode: class {}, voicePipe: () => ({
++      gain: {gain: {}}, close(){}, mute(){}, capture() { calls.push("capture"); },
++    }),
++  };
++  window.AudioContext = class {
++    get audioWorklet() { return {async addModule(){}}; }
++    async resume() {}
++    close() { calls.push("close"); }
++  };
++  const track = {enabled: true, stop(){calls.push("stop");}};
++  const stream = {getTracks: () => [track], getAudioTracks: () => [track]};
++  let grant;
++  const navigator = {mediaDevices: {async getUserMedia() {
++    calls.push("ask");
++    if (deny) throw {name:"NotAllowedError"};
++    if (delayed) await new Promise(resolve => { grant = resolve; });
++    return stream;
++  }}};
++  const ctx = vm.createContext({window, document, navigator, AudioContext: window.AudioContext,
++    location: new URL("http://cr7cke-2.wg.hamnet.cloud"), performance,
++    WebSocket: class {
++      constructor() { sockets.push(this); }
++      send() {} close() {}
++    },
++    createImageBitmap: async () => ({width: 360, height: 720, close(){}}),
++    setInterval(){}, setTimeout(){}, clearTimeout(){},
++    fetch: async url => ({ok:true, json: async () => url === "/health" ?
++      {approval_required: true} : {enabled:true, status, station:{name:"Relay"}}}),
++  });
++  for (const name of ["access","voice","app"])
++    vm.runInContext(fs.readFileSync("web/" + name + ".js","utf8"),ctx);
++  await tick();
++  return {node, sockets, track, calls, grant: () => grant(), setStatus: v => status = v,
++    hide() {
++      document.hidden = true;
++      document.onvisibilitychange();
++      for (const fn of events.visibilitychange) fn();
++    },
++    async display(voice = "key") {
++      sockets[0].onmessage({data:JSON.stringify({display:"png", voice})});
++      await tick();
++    },
++    async frame() { sockets[0].onmessage({data:{}}); await tick(); },
++    async ready() { sockets[1].onmessage({data:"ready"}); await tick(); },
++  };
++}
++
++for (const first of ["ready", "frame"]) {
++  test("approved Connect waits for both voice and video, " + first + " first", async () => {
++    const ui = await setup();
++    assert.equal(ui.node("join-mic").hidden, false);
++    assert.deepEqual(ui.calls, []);
++    const start = ui.node("connect").onclick();
++    assert.deepEqual(ui.calls, ["ask"]);
++    await start;
++    await ui.display();
++    await ui[first]();
++    assert.equal(ui.track.enabled, false);
++    assert.deepEqual(ui.calls, ["ask"]);
++    await ui[first === "ready" ? "frame" : "ready"]();
++    assert.deepEqual(ui.calls, ["ask", "capture"]);
++    assert.equal(ui.track.enabled, true);
++    assert.equal(ui.node("talk span").textContent, "Mic on");
++    ui.hide();
++    assert.equal(ui.node("talk span").textContent, "Mic off");
++    assert.ok(ui.calls.includes("stop"));
++  });
++}
++test("no prompt for access requests or unchecked connections", async () => {
++  for (const opts of [{status:"new"}, {checked:false}]) {
++    const ui = await setup(opts);
++    await ui.node("connect").onclick();
++    assert.deepEqual(ui.calls, []);
++  }
++});
++test("revoked approval and absent bridge release the mic", async () => {
++  for (const revoked of [true,false]) {
++    const ui = await setup();
++    if (revoked) ui.setStatus("new");
++    await ui.node("connect").onclick();
++    if (!revoked) await ui.display(null);
++    assert.deepEqual(ui.calls, ["ask", "stop", "close"]);
++  }
++});
++test("late permission never starts sharing after hiding or disconnecting", async () => {
++  for (const action of ["hide","cancel"]) {
++    const ui = await setup({delayed:true});
++    await ui.node("connect").onclick();
++    await ui.display(); await ui.frame(); await ui.ready();
++    if (action === "hide") ui.hide();
++    else ui.node("cancel").onclick();
++    ui.grant(); await tick();
++    assert.ok(ui.calls.includes("stop"));
++    assert.ok(!ui.calls.includes("capture"));
++  }
++});
++test("denied mic leaves display connected and permits a retry", async () => {
++  const ui = await setup({deny:true});
++  await ui.node("connect").onclick();
++  await ui.display(); await ui.frame(); await ui.ready();
++  assert.equal(ui.node("live").hidden, false);
++  assert.equal(ui.node("talk span").textContent, "Mic off");
++  assert.match(ui.node("toast").textContent, /site permissions/);
++  await ui.node("talk").onclick();
++  assert.deepEqual(ui.calls, ["ask","ask"]);
++});
+diff --git a/web/access.js b/web/access.js
+index 28bc1a8..e4df2cc 100644
+--- a/web/access.js
++++ b/web/access.js
+@@ -74,4 +74,6 @@ window.stationAccess = function (connect) {
+     get("call-label").hidden = !fresh;
+     main.hidden = pending;
++    const mic = get("join-mic");
++    if (mic) mic.hidden = status !== "approved" || !window.canShareMic?.();
+     main.firstChild.textContent = fresh ? "Request access " : "Connect ";
+     forget.hidden = fresh;
+@@ -98,7 +100,12 @@ window.stationAccess = function (connect) {
+     if (working) return;
+     working = true;
++    // Keep the browser gesture for audio while rechecking access.
++    let mic;
+     clearTimeout(timer);
+     main.disabled = forget.disabled = true;
+     try {
++      if (action === "connect" && status === "approved" &&
++          get("share-mic")?.checked && window.canShareMic?.())
++        mic = window.prepareMic();
+       if (action === "request" || action === "forget") {
+         const response = await fetch("/access/" + action, {
+@@ -122,9 +129,13 @@ window.stationAccess = function (connect) {
+       if (action === "request" && status === "new")
+         intro.textContent = "Allow cookies for this station and try again.";
+-      if (action === "connect" && status === "approved") connect();
++      if (action === "connect" && status === "approved") {
++        connect(mic);
++        mic = null;
++      }
+     } catch {
+       intro.textContent = "Cannot check access. Retrying…";
+       timer = setTimeout(() => update(), 10000);
+     } finally {
++      mic?.cancel();
+       working = false;
+       main.disabled = forget.disabled = false;
+diff --git a/web/app.js b/web/app.js
+index c503c07..84fa788 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -44,4 +44,6 @@ function mute(s) {
+   if (!s) return;
+   releaseFrame(s);
++  s.joinMic?.cancel();
++  s.joinMic = null;
+   s.voice?.mute();
+   s.track?.stop();
+@@ -125,4 +127,5 @@ async function drawScreen(s, blob) {
+       keyboardButton.hidden = false;
+       frames.focus?.({preventScroll: true});
++      s.voice?.activate();
+       if (s.noBridge) notice("Station audio bridge offline. Ask the owner to start it and reconnect.");
+     }
+@@ -298,5 +301,9 @@ function startSignal(s) {
+           s.frames = true;
+           if (m.voice) window.startVoice(s, m.voice);
+-          else if (operator) s.noBridge = true;
++          else {
++            s.noBridge = operator || !!s.joinMic;
++            s.joinMic?.cancel();
++            s.joinMic = null;
++          }
+           send(s, { type: "frame" });
+         }
+@@ -320,7 +327,8 @@ function startSignal(s) {
+   };
+ }
+-function connect() {
+-  if (current) return;
++function connect(mic) {
++  if (current) return mic?.cancel?.();
+   const s = (current = { progress: 0, candidates: [], keys: new Set() });
++  if (mic?.cancel) s.joinMic = mic;
+   $("#error").textContent = "";
+   $("#idle").hidden = true;
+diff --git a/web/index.html b/web/index.html
+index 18f8ed9..db4b446 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -132,4 +132,8 @@
+         </label>
+         <section id="contacts" hidden></section>
++        <label id="join-mic" hidden>
++          <input type="checkbox" id="share-mic" checked>
++          Share microphone when connected
++        </label>
+         <button id="connect" class="primary">
+           Reconnect <svg><use href="#arrow" /></svg>
+diff --git a/web/style.css b/web/style.css
+index 025b41a..2ec125f 100644
+--- a/web/style.css
++++ b/web/style.css
+@@ -501,4 +501,14 @@ video,
+ }
+ #callsign { text-transform: uppercase; }
++#join-mic {
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  gap: 8px;
++  margin: 14px auto;
++  font-size: 15px;
++  cursor: pointer;
++}
++#share-mic { width: 18px; height: 18px; accent-color: var(--mint); }
+ .requesting .art { display: none; }
+ #contacts {
+diff --git a/web/voice.js b/web/voice.js
+index 139026d..a7b3194 100644
+--- a/web/voice.js
++++ b/web/voice.js
+@@ -1,7 +1,60 @@
+ "use strict";
++window.canShareMic = () => !!(window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
++  window.AudioContext && window.AudioWorkletNode && "audioWorklet" in AudioContext.prototype);
++
++// Start permission and unlock audio on the approved operator's Connect click.
++// Nothing is connected to the voice socket while Android is starting.
++window.prepareMic = function () {
++  if (document.hidden) return;
++  let ctx, stream, cancelled = false;
++  function hide() { if (document.hidden) cancel(); }
++  function detach() {
++    document.removeEventListener("visibilitychange", hide);
++    window.removeEventListener("pagehide", cancel);
++  }
++  function cancel() {
++    if (cancelled) return;
++    cancelled = true;
++    detach();
++    stream?.getTracks().forEach(t => t.stop());
++    ctx?.close();
++    ctx = null;
++  }
++  document.addEventListener("visibilitychange", hide);
++  window.addEventListener("pagehide", cancel);
++  const result = (async () => {
++    try {
++      ctx = new AudioContext();
++      ctx.resume().catch(() => {});
++      const input = await navigator.mediaDevices.getUserMedia({audio: true});
++      if (cancelled || document.hidden) {
++        input.getTracks().forEach(t => t.stop());
++        cancel();
++        return;
++      }
++      stream = input;
++      for (const track of input.getAudioTracks()) track.enabled = false;
++      return {stream};
++    } catch (error) {
++      return {error};
++    }
++  })();
++  return {
++    result, cancel,
++    get cancelled() { return cancelled; },
++    takeContext() {
++      const audio = ctx;
++      ctx = null;
++      return audio;
++    },
++    release() { stream = null; detach(); },
++  };
++};
++
+ window.startVoice = function (s, key) {
+   const socket = new WebSocket("ws://" + location.host + "/voice");
+   const talk = $("#talk"), sound = $("#sound");
+-  let ctx, pipe, ready = false, muted = true, loading, pending = false;
++  let ctx = s.joinMic?.takeContext(), pipe, ready = false, muted = true, loading, pending;
++  let attempted = false;
+   socket.binaryType = "arraybuffer";
+   socket.onopen = () => socket.send(key);
+@@ -13,4 +66,5 @@ window.startVoice = function (s, key) {
+       $("#sound span").textContent = "Enable audio";
+       talk.hidden = !window.isSecureContext || !navigator.mediaDevices?.getUserMedia;
++      activate();
+     } else if (!muted && data instanceof ArrayBuffer) pipe?.play(data);
+   };
+@@ -21,9 +75,9 @@ window.startVoice = function (s, key) {
+   }
+   async function enable() {
+-    if (!ctx) {
+-      ctx = new AudioContext();
+-      pipe = window.voicePipe(ctx, ctx.destination, socket);
+-    }
+-    await ctx.resume();
++    ctx ||= new AudioContext();
++    pipe ||= window.voicePipe(ctx, ctx.destination, socket);
++    const audio = ctx;
++    await audio.resume();
++    if (ctx !== audio || !valid(s) || !ready) return;
+     muted = false;
+     update();
+@@ -39,19 +93,43 @@ window.startVoice = function (s, key) {
+   };
+   $("#volume").oninput = update;
+-  talk.onclick = async () => {
+-    if (s.track) return mute(s);
+-    if (!ready || !s.active || pending || !valid(s)) return;
+-    pending = talk.disabled = true;
++  function activate() {
++    if (attempted || !ready || !s.active || !valid(s) || document.hidden) return;
++    attempted = true;
++    if (s.joinMic && !s.joinMic.cancelled) share(s.joinMic);
++  }
++  talk.onclick = () => {
++    if (s.track || pending) return mute(s);
++    return share();
++  };
++  async function share(join) {
++    if (!ready || !s.active || pending || !valid(s) || document.hidden) return;
++    const token = pending = {};
++    const live = () => pending === token && ready && valid(s) && !document.hidden;
++    $("#talk span").textContent = "Cancel mic";
+     let track;
+     try {
++      let stream;
++      if (join) {
++        const result = await join.result;
++        if (!live() || join.cancelled || !result) return;
++        if (result.error) throw result.error;
++        stream = result.stream;
++      }
+       await enable();
+-      loading ||= ctx.audioWorklet.addModule("/codec.js");
++      if (!live()) return;
++      loading ||= ctx.audioWorklet.addModule("/codec.js").catch(error => {
++        loading = null;
++        throw error;
++      });
+       await loading;
+-      if (!ready || !valid(s) || document.hidden) return;
+-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
++      if (!live()) return;
++      stream ||= await navigator.mediaDevices.getUserMedia({ audio: true });
+       [track] = stream.getAudioTracks();
+-      if (!ready || !valid(s) || document.hidden) return track.stop();
++      if (!live()) return track?.stop();
++      if (!track || track.readyState === "ended") throw Error("Input ended");
++      track.enabled = true;
+       pipe.capture(stream);
+       s.track = track;
++      join?.release();
+       track.onended = () => { if (s.track === track) mute(s); };
+       talk.setAttribute("aria-pressed", "true");
+@@ -60,12 +138,25 @@ window.startVoice = function (s, key) {
+     } catch (e) {
+       track?.stop();
+-      if (valid(s)) notice("Microphone unavailable · " + e.name);
++      if (live()) {
++        pipe?.mute();
++        notice(e.name === "NotAllowedError"
++          ? "Allow microphone access in site permissions, then select Mic off to retry."
++          : "Microphone unavailable · " + e.name + ". Select Mic off to retry.");
++      }
+     } finally {
+-      pending = false;
+-      if (valid(s)) talk.disabled = false;
++      if (join && s.joinMic === join) {
++        s.joinMic = null;
++        join.cancel();
++      }
++      if (pending === token) {
++        pending = null;
++        if (valid(s) && !s.track) $("#talk span").textContent = "Mic off";
++      }
+     }
+-  };
++  }
+   function close() {
+     ready = false;
++    pending = null;
++    s.joinMic?.cancel();
+     pipe?.close();
+     pipe = null;
+@@ -82,4 +173,4 @@ window.startVoice = function (s, key) {
+     notice("Audio link closed. Reconnect to restore audio.");
+   };
+-  s.voice = { close, mute: () => pipe?.mute() };
++  s.voice = { close, activate, mute: () => { pending = null; pipe?.mute(); } };
+ };
+-- 
+2.56.1
+
