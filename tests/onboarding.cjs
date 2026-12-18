@@ -40,7 +40,7 @@ test("approved access offers enrollment, gates OTP and preserves manual access",
   const elements = {}, calls = [];
   const get = id => elements[id] ||= {firstChild: {}, replaceChildren() {}, focus(){}};
   const state = {enabled:true,status:"approved",callsign:"CT1ABC",station:{}, autoLogin:true,
-                 browserRef:"abcd",hasLogin:false,requireOtp:false};
+                 enrollmentEmail:"operator@example.org",browserRef:"abcd",hasLogin:false,requireOtp:false};
   const ctx = {window:{},clearTimeout,setTimeout,
     document:{getElementById:get,addEventListener(){},body:{classList:{toggle(){}}}},
     fetch: async url=>{assert.equal(url,"/access");return {ok:true,json:async()=>state};}};
@@ -48,12 +48,20 @@ test("approved access offers enrollment, gates OTP and preserves manual access",
   ctx.window.stationAccess((...args)=>calls.push(args));
   await new Promise(setImmediate);
   assert.equal(get("enroll-help").hidden,false);
+  const draft = new URL(get("enroll-mail").href);
+  assert.equal(draft.protocol,"mailto:");
+  assert.equal(draft.pathname,"operator@example.org");
+  assert.match(draft.searchParams.get("body"), /Callsign: CT1ABC/);
+  assert.match(draft.searchParams.get("body"), /Browser reference: abcd/);
+  assert.equal(draft.searchParams.get("body"), get("enroll-text").value);
   assert.equal(get("manual-warning").hidden,false);
   assert.equal(get("auto-use").disabled,true);
   await get("connect").onclick();
   assert.equal(calls.length,1);
   state.hasLogin=state.requireOtp=true;
   await ctx.window.refreshAccess();
+  assert.equal(get("enroll-mail").hidden,true);
+  assert.equal(get("enroll-text").value,"");
   await get("connect").onclick();
   assert.equal(calls.length,1);
   get("licensed").checked=true;

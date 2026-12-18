@@ -82,7 +82,7 @@ def issue(registry, tag, call):
         db.execute("""INSERT INTO enrollments(owner,pending,until_ts) VALUES(?,?,?)
                     ON CONFLICT(owner) DO UPDATE SET pending=excluded.pending, until_ts=excluded.until_ts""",
                    (owner, pending, expires))
-    config = dict(tag=tag, call=actual, expires=expires,
+    config = dict(tag=tag, call=actual, expires=expires, contact=registry.enrollment_email,
                   public=base64.b64encode(public).decode(), station=registry.public["station"]["name"])
     encoded = base64.b64encode(json.dumps(config).encode()).decode()
     script = (ROOT / "form.js").read_text().replace("CONFIG64", encoded)
