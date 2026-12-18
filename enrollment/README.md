@@ -77,3 +77,17 @@ radio rules before deploying. Test only with consent and non-sensitive data.
 Verify with `python3 -m unittest` and `node --test tests/*.cjs` (Node 20+
 needed for the browser cryptography test). Test manual/OTP-only modes,
 restarts, codes already used, denied access, and a failed Android login locally.
+
+## Enrollment email
+
+Set the address in your local station.toml, outside the public contact section.
+For example, append the following table once, using your own Internet address.
+
+```toml
+[enrollment]
+email = "operator@example.org"
+```
+
+Restart the backend after changes. Approved browsers that need enrollment get
+the email address and a draft with their reference. New offline HTML files
+also contain the return address. The station never sends the email for them.
