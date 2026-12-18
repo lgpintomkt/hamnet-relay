@@ -66,6 +66,13 @@ window.stationAccess = function (connect) {
 
   function render(data) {
     const previous = status;
+    const box = get("save-login");
+    if (box) {
+      get("profiles").hidden = !data.profiles;
+      if (!data.profiles || previous !== "approved") box.checked = false;
+      get("delete-profile").hidden = !data.saved;
+      get("profile-state").textContent = data.saved ? "Saved profile available on this browser" : "";
+    }
     status = data.status;
     const pending = status === "pending", fresh = status === "new";
     const station = data.station;
@@ -107,7 +114,7 @@ window.stationAccess = function (connect) {
       if (action === "connect" && status === "approved" &&
           get("share-mic")?.checked && window.canShareMic?.())
         mic = window.prepareMic();
-      if (action === "request" || action === "forget") {
+      if (["request", "forget", "delete-profile"].includes(action)) {
         const response = await fetch("/access/" + action, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ callsign: input.value }),
@@ -129,7 +136,10 @@ window.stationAccess = function (connect) {
       if (action === "request" && status === "new")
         intro.textContent = "Allow cookies for this station and try again.";
       if (action === "connect" && status === "approved") {
-        connect(mic);
+        const box = get("save-login");
+        const useProfile = !!(data.profiles && box?.checked);
+        if (box) box.checked = false;
+        connect(mic, useProfile);
         mic = null;
       }
     } catch {
@@ -145,7 +155,15 @@ window.stationAccess = function (connect) {
     if (event.key === "Enter") main.click();
   };
   main.onclick = () => update(status === "new" ? "request" : "connect");
-  forget.onclick = () => update("forget");
+  if (get("save-login")) get("save-login").checked = false;
+  if (get("delete-profile")) get("delete-profile").onclick = () => {
+    if (confirm("Delete this browser’s QSO One backup from the station?")) update("delete-profile");
+  };
+  forget.onclick = () => {
+    if (get("delete-profile")?.hidden === false &&
+        !confirm("Forget this browser and delete its saved QSO One backup?")) return;
+    update("forget");
+  };
   window.refreshAccess = () => update();
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && !get("idle").hidden) update();

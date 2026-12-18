@@ -135,6 +135,23 @@
           <input type="checkbox" id="share-mic" checked>
           Share microphone when connected
         </label>
+        <div id="profiles" hidden>
+          <label><input id="save-login" type="checkbox" autocomplete="off"> Save login info</label>
+          <span id="profile-state" role="status"></span>
+          <details>
+            <summary>How is my login protected?</summary>
+            <p>Check this each time to restore your saved QSO One profile and update it
+              when you press Disconnect. Leave it unchecked for a fresh session.
+              Closing the tab skips saving. Android may still ask you to sign in.</p>
+            <p>The station encrypts one app backup, which can include logins, settings
+              and radio accounts. Your approved browser cookie unlocks it. Anyone
+              with that cookie or access to this browser could use it. The station
+              can access your data during use. Use a private device and trusted VPN.</p>
+            <p>Delete the backup below or forget this browser. Losing your cookie
+              prevents recovery. Access expiry or revocation also ends access.</p>
+          </details>
+          <button type="button" id="delete-profile" hidden>Delete saved login and settings</button>
+        </div>
         <button id="connect" class="primary">
           Reconnect <svg><use href="#arrow" /></svg>
         </button>

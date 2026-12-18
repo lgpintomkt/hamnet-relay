@@ -5,6 +5,8 @@ services:
       - ./station.toml:/app/station.toml:ro
     environment:
       STATION_CONFIG: /app/station.toml
+      RELAY_PROFILES: "${RELAY_PROFILES:-0}"
+      RELAY_NOTIFICATIONS: "${RELAY_NOTIFICATIONS:-0}"
       RELAY_AUTO_AUDIO: "${RELAY_AUTO_AUDIO:-0}"
       HAMNET_HOST: "${HAMNET_HOST:-}"
       HAMNET_ORIGIN: "${HAMNET_ORIGIN:?Set the HAMNET HTTP origin}"

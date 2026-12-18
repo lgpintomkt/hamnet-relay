@@ -13,7 +13,7 @@ PKG = "com.qsoone.qso_one"
 SERIAL = "127.0.0.1:6520"
 
 
-async def _adb(service, seconds):
+async def _adb(service, seconds, *, limit=8 * 1024 * 1024, payload=None):
     async with a.timeout(seconds):
         reader, writer = await a.open_connection("127.0.0.1", 5037)
         try:
@@ -25,10 +25,13 @@ async def _adb(service, seconds):
                     raise Problem(
                         "ADB cannot reach Android. Check adb devices inside relay-android."
                     )
+            if payload is not None:
+                writer.write(payload)
+                await writer.drain()
             data = bytearray()
             while chunk := await reader.read(65536):
                 data.extend(chunk)
-                if len(data) > 8 * 1024 * 1024:
+                if len(data) > limit:
                     raise Problem("Android response exceeded the size limit.")
             return bytes(data)
         finally:

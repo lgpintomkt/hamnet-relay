@@ -545,3 +545,11 @@ main meter { width: 90%; height: 24px; }
   .dock { flex-wrap: wrap; }
   .dock button { padding: 8px; }
 }
+
+#profiles { max-width: 32rem; margin: 12px auto; font-size: 15px; line-height: 1.45; }
+#profiles label { display: flex; align-items: center; justify-content: center; gap: 8px; }
+#save-login { width: 18px; height: 18px; accent-color: var(--mint); }
+#profiles summary { color: var(--mint); cursor: pointer; margin: 6px 0; }
+#profiles details p { text-align: left; font-size: 14px; }
+#profile-state { display: block; font-size: 13px; }
+#delete-profile { font-size: 14px; padding: 6px; }

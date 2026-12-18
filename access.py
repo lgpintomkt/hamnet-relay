@@ -62,6 +62,9 @@ class Registry:
             db.execute("""CREATE TABLE IF NOT EXISTS browsers (
                 token TEXT PRIMARY KEY, call TEXT NOT NULL, code TEXT UNIQUE,
                 expires INTEGER, created INTEGER NOT NULL)""")
+            db.execute("CREATE TABLE IF NOT EXISTS profiles (owner TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS clear_profile AFTER DELETE ON browsers
+                          BEGIN DELETE FROM profiles WHERE owner=OLD.token; END""")
 
     @contextmanager
     def transaction(self):
