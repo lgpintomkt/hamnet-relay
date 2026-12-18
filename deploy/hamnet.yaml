@@ -10,6 +10,7 @@ services:
       RELAY_AUTO_AUDIO: "${RELAY_AUTO_AUDIO:-0}"
       HAMNET_HOST: "${HAMNET_HOST:-}"
       HAMNET_ORIGIN: "${HAMNET_ORIGIN:?Set the HAMNET HTTP origin}"
+      RELAY_DIALOG_PROBE: "${RELAY_DIALOG_PROBE:-0}"
   browser:
     ports:
       - "127.0.0.1:18080:8081"
