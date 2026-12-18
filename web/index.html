@@ -165,11 +165,31 @@
             </span>
           </label>
           <label>
-            <input id="private-diag" type="checkbox" autocomplete="off" disabled>
-            <span>Exclude my callsign and account
-              <small>Continue with connection diagnostics only. QSO One still records network activity.</small>
+            <input id="include-diag" type="checkbox" autocomplete="off" disabled>
+            <span>Include my callsign and account in diagnostics
+              <small>Off by default. QSO One still records connection activity.</small>
             </span>
           </label>
+          <div id="auto-box" hidden>
+            <label>
+              <input id="auto-use" type="checkbox" autocomplete="off" disabled>
+              <span id="auto-caption">Save login info and sign in</span>
+            </label>
+            <div id="auto-fields" hidden>
+              <label for="qso-email">QSO One email</label>
+              <input id="qso-email" type="email" maxlength="128" autocomplete="off" spellcheck="false">
+              <label for="qso-pass">QSO One password</label>
+              <input id="qso-pass" type="password" maxlength="128" autocomplete="off">
+            </div>
+            <small>Test accounts only. HTTP exposes credentials and cookies in transit.</small>
+            <details>
+              <summary>How saved login works</summary>
+              <small>Connect saves your details before sign-in. The station encrypts them using
+                a key derived from this browser’s approval cookie. The station can read them during
+                sign-in. Anyone with the cookie could use the account. Delete saved login to remove it.</small>
+            </details>
+            <button type="button" id="remove-login" hidden>Delete saved login</button>
+          </div>
           <div id="setup-hint" role="status">Leave both unchecked to answer in QSO One.</div>
         </section>
         <button id="connect" class="primary">

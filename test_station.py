@@ -47,6 +47,9 @@ class TestOnboarding(unittest.TestCase):
             self.assertIsNone(android.next_step(xml, licensed=True))
             action = android.next_step(xml, private=True)
             self.assertEqual(action and action[0], expected)
+            include = android.next_step(xml, licensed=True, private=False)
+            self.assertEqual(include and include[0], {"true": "continue", "false": "include callsign",
+                                                      "unknown": None}[state])
             self.assertIsNone(android.next_step(xml.replace("Diagnostics", "Other"), private=True))
 
 

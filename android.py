@@ -51,7 +51,7 @@ async def screen_png():
     return data
 
 
-def next_step(xml, licensed=False, private=False):
+def next_step(xml, licensed=False, private=None):
     """Match one observed QSO One screen. Never interact with a form."""
     start, end = xml.find("<hierarchy"), xml.rfind("</hierarchy>")
     if start < 0 or end < start:
@@ -83,15 +83,16 @@ def next_step(xml, licensed=False, private=False):
     elif (licensed and "Are you a licensed amateur radio operator?" in titles
           and buttons.keys() == {"Yes, I'm licensed", "No, not yet"}):
         name = "Yes, I'm licensed"
-    elif (private and {"Diagnostics", "Include my callsign and account"} <= titles
+    elif (private is not None and {"Diagnostics", "Include my callsign and account"} <= titles
           and buttons.keys() == {"Privacy policy", "Continue"} and len(switches) == 1):
         switch = switches[0]
         if switch.get("checkable") != "true" or switch.get("checked") not in {"true", "false"}:
             return None
-        name = "Exclude callsign" if switch.get("checked") == "true" else "Continue"
-    if not name or (switches and name not in ("Exclude callsign", "Continue")):
+        checked = switch.get("checked") == "true"
+        name = "Continue" if checked != private else ("Exclude callsign" if private else "Include callsign")
+    if not name or (switches and name not in ("Exclude callsign", "Include callsign", "Continue")):
         return None
-    target = switches[0] if name == "Exclude callsign" else buttons[name]
+    target = switches[0] if name.endswith("callsign") else buttons[name]
     if target.get("enabled") != "true" or target.get("clickable") != "true":
         return None
     bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", target.get("bounds", ""))
@@ -101,7 +102,7 @@ def next_step(xml, licensed=False, private=False):
             return name.lower(), ((x + r) // 2, (y + b) // 2)
 
 
-async def prepare(notify, *, licensed=False, private=False):
+async def prepare(notify, *, licensed=False, private=None):
     await notify("Checking Android")
     try:
         for _ in range(10):
@@ -156,8 +157,98 @@ uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
                 await notify("Confirming your licence in QSO One")
             elif name == "exclude callsign":
                 await notify("Turning off callsign and account reporting")
+            elif name == "include callsign":
+                await notify("Including callsign and account in diagnostics")
             elif name == "continue":
-                await notify("Continuing with connection diagnostics only")
+                await notify("Applying your diagnostics choice")
             await shell(f"input tap {x} {y}", 3)
         except (ET.ParseError, TimeoutError, OSError, Problem, a.IncompleteReadError):
             break
+
+
+def login_form(xml):
+    """Match the observed English sign-in page, excluding registration and popups."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    fields, submit, labels = [], [], set()
+    for node in root.iter("node"):
+        kind = node.get("class", "").split(".")[-1]
+        if node.get("package") != PKG:
+            if node.get("clickable") == "true":
+                return None
+            continue
+        if kind == "EditText":
+            fields.append(node)
+            continue
+        label = (node.get("text") or node.get("content-desc") or "").strip()
+        labels.add(label)
+        if kind == "Button":
+            if label == "Sign in to your account":
+                submit.append(node)
+            elif label not in {"Sign In", "Sign Up", "Show password", "Forgot password?"}:
+                return None
+    if (len(submit) != 1 or [n.get("password") for n in fields] != ["false", "true"]
+            or not {"Email", "Password", "Forgot password?", "Show password"} <= labels):
+        return None
+    return fields + submit
+
+
+def target(node):
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+    if not bounds or node.get("clickable") != "true" or node.get("enabled") != "true":
+        raise Problem("Unavailable control")
+    x, y, r, b = map(int, bounds.groups())
+    if x >= r or y >= b:
+        raise Problem("Invisible control")
+    return (x + r) // 2, (y + b) // 2
+
+
+async def login_screen():
+    xml = await shell("""umask 077
+f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
+trap 'rm -f "$f"' EXIT
+uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """, 6)
+    return login_form(xml)
+
+
+async def verify_focus():
+    focus = await shell("dumpsys window | grep mCurrentFocus", 3)
+    if not re.search(r"\s" + re.escape(PKG) + "/", focus):
+        raise Problem("App lost focus")
+
+
+async def sign_in(load, keyboard, notify):
+    form = await login_screen()
+    if not form:
+        # Unknown prompt or different app version. No credentials loaded.
+        await notify("Please complete QSO One setup manually")
+        return
+    await notify("Signing in to QSO One")
+    for index in (0, 1):
+        field = form[index]
+        if field.get("text", "").strip() not in ("", ("Email", "Password")[index]):
+            raise Problem("Field not empty")
+        x, y = target(field)
+        await verify_focus()
+        await shell(f"input tap {x} {y}", 3)
+        await a.sleep(.3)
+        form = await login_screen()
+        if not form or form[index].get("focused") != "true":
+            raise Problem("Wrong field")
+        await verify_focus()
+        if not await keyboard({"text": load()[index]}):
+            raise Problem("Input unavailable")
+        await a.sleep(.25)
+        if "mInputShown=true" in await shell("dumpsys input_method | grep mInputShown", 3):
+            await verify_focus()
+            await shell("input keyevent KEYCODE_BACK", 3)
+            await a.sleep(.3)
+        form = await login_screen()
+        if not form or form[0].get("text") != load()[0]:
+            raise Problem("Email mismatch")
+    x, y = target(form[2])
+    await verify_focus()
+    await shell(f"input tap {x} {y}", 3)
+    await notify("Sign-in submitted. Check the result in QSO One.")

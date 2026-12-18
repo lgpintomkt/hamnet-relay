@@ -311,11 +311,14 @@ softKeys.onblur = () => {
 function onboardingQuery() {
   const panel = $("#setup-options");
   if (!panel || panel.hidden) return "";
-  const license = $("#licensed"), privacy = $("#private-diag");
-  const choice = license.checked ? (privacy.checked ? "both" : "licensed") : "";
+  const license = $("#licensed"), privacy = $("#include-diag");
+  const choice = license.checked ? (privacy.checked ? "include" : "exclude") : "";
+  const login = $("#auto-use");
+  const use = choice && login?.checked && !login.disabled && !$("#auto-box").hidden;
+  if (login) login.checked = false;
   license.checked = privacy.checked = false;
   license.onchange?.();
-  return choice ? "?setup=" + choice : "";
+  return choice ? "?setup=" + choice + (use ? "&login=1" : "") : "";
 }
 
 function startSignal(s) {

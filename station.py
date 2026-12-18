@@ -506,6 +506,9 @@ async def display_keyboard(data):
     return False
 
 
+AUTO_LOGIN = (os.getenv("RELAY_AUTO_LOGIN") == "1" and not SAVE_ENABLED
+              and os.getenv("RELAY_DIALOG_PROBE") != "1")
+LOGIN_TOKEN = web.ResponseKey("login_token", str) if hasattr(web, "ResponseKey") else "login_token"
 ONBOARDING = web.ResponseKey("onboarding", str) if hasattr(web, "ResponseKey") else "onboarding"
 
 
@@ -517,8 +520,19 @@ async def screen_loop(ws):
     if os.getenv("RELAY_NOTIFICATIONS") == "1":
         await android.shell("pm grant com.qsoone.qso_one android.permission.POST_NOTIFICATIONS")
     choices = ws.get(ONBOARDING, "")
-    await a.wait_for(android.prepare(notify, licensed=choices in ("licensed", "both"),
-                                     private=choices in ("private", "both")), 60)
+    # Older clients sent "both" to opt OUT. Only the new explicit value opts in.
+    licensed = choices in ("licensed", "both", "exclude", "include")
+    await a.wait_for(android.prepare(notify, licensed=licensed,
+                                     private=(choices != "include") if licensed else None), 60)
+    login = ws.get(LOGIN_TOKEN)
+    if AUTO_LOGIN and isinstance(login, str) and licensed:
+        await notify("Checking the QSO One sign-in screen")
+        try:
+            async with a.timeout(36):
+                await android.sign_in(lambda: profiles.login(ACCESS, login, "read"),
+                                      display_keyboard, notify)
+        except (Problem, TimeoutError, OSError, a.IncompleteReadError):
+            raise Problem("Automatic sign-in stopped. Reconnect with auto login off to sign in manually.") from None
     if os.getenv("RELAY_FAST_UI") == "1":
         try:
             await android.shell("settings put global window_animation_scale 0 && "
@@ -792,12 +806,27 @@ async def browser_access(req):
     token = req.cookies.get(access.COOKIE, "")
     if req.method == "GET":
         state = ACCESS.state(token)
+        if AUTO_LOGIN and ACCESS.remember and state["status"] == "approved":
+            state["autoLogin"] = True
+            state["hasLogin"] = profiles.login(ACCESS, token, "status")
         if SAVE_ENABLED and ACCESS.remember and state["status"] == "approved":
             state["profiles"] = True
             state["saved"] = profiles.status(ACCESS, token)
         return web.json_response({"enabled": True, **ACCESS.public, **state})
     if req.headers.get("Origin") != "http://" + req.host or req.content_type != "application/json":
         raise web.HTTPForbidden()
+    if req.path in ("/access/save-login", "/access/remove-login"):
+        if not AUTO_LOGIN or not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
+            raise web.HTTPForbidden()
+        if req.path == "/access/remove-login":
+            profiles.login(ACCESS, token, "delete")
+        else:
+            try:
+                data = await req.json()
+                profiles.login(ACCESS, token, "save", data)
+            except (ValueError, TypeError):
+                return web.json_response({"error": "Use a valid email and a password of 1–128 printable ASCII characters."}, status=400)
+        return web.json_response({"ok": True})
     if req.path == "/access/delete-profile":
         if not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
             raise web.HTTPForbidden()
@@ -855,6 +884,10 @@ async def station(request):
                             raise Problem("Profile saving unavailable.")
                         ws[PROFILE_TOKEN] = request.cookies[access.COOKIE]
                     ws[ONBOARDING] = request.query.get("setup", "")
+                    if (AUTO_LOGIN and ACCESS.remember and request.path == "/session"
+                            and ws[ONBOARDING] in ("include", "exclude")
+                            and request.query.get("login") == "1"):
+                        ws[LOGIN_TOKEN] = request.cookies[access.COOKIE]
                     await fresh_session(ws, remote=True)
                 else:
                     await fresh_session(ws)
@@ -929,6 +962,8 @@ def build():
     app.router.add_get("/audio-status", audio_status)
     app.router.add_get("/bridge", station_bridge)
     app.router.add_get("/voice", operator_voice)
+    app.router.add_post("/access/save-login", browser_access)
+    app.router.add_post("/access/remove-login", browser_access)
     app.router.add_post("/access/delete-profile", browser_access)
     app.router.add_get("/profile-session", station)
     app.router.add_get("/session", station)
