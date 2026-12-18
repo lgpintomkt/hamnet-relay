@@ -235,3 +235,34 @@ class PermissionHandoff(unittest.IsolatedAsyncioTestCase):
               patch.object(android.a, "sleep")):
             await android.wait_after_submit()
         self.assertEqual(dump.await_count, 3)
+
+    async def test_real_window_layout(self):
+        def window(focused, nodes):
+            return f'<window focused="{focused}"><hierarchy>{nodes}</hierarchy></window>'
+        other = '<node package="com.android.launcher3" clickable="true"/>'
+        password = '<node package="com.qsoone.qso_one" password="true"/>'
+        for front, back, failure in [
+            (self.dialog, other, None),
+            ('<node package="com.qsoone.qso_one"/>', other, None),
+            (other, self.dialog, "Unverified permission window"),
+            (self.dialog, password + other, "Sign-in not confirmed"),
+        ]:
+            xml = ('<displays><display id="0">' + window("false", back)
+                   + window("true", front) + '</display></displays>')
+            with (self.subTest(front=front, back=back),
+                  patch.object(android, "shell", return_value=self.focus),
+                  patch.object(android, "form_xml", return_value=xml),
+                  patch.object(android.a, "sleep")):
+                if failure:
+                    with self.assertRaisesRegex(android.Problem, failure):
+                        await android.wait_after_submit()
+                else:
+                    await android.wait_after_submit()
+
+    async def test_missing_focus_root_uses_active_dump(self):
+        windows = '<displays><display><window focused="true"/></display></displays>'
+        with (patch.object(android, "shell", return_value=self.focus),
+              patch.object(android, "form_xml", side_effect=[windows, self.dialog] * 2) as dump,
+              patch.object(android.a, "sleep")):
+            await android.wait_after_submit()
+        self.assertEqual(dump.await_count, 4)

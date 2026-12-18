@@ -298,6 +298,26 @@ GRANT_WINDOW = re.compile(
 )
 
 
+def permission_foreground(tree):
+    """Only the focused window owns the prompt. Keep other windows for the credential scan."""
+    windows = list(tree.iter("window"))
+    if not windows:
+        return list(tree.iter("node"))
+    focused = [w for w in windows if w.get("focused") == "true"]
+    if len(focused) != 1:
+        return []
+    return focused[0].findall("./hierarchy//node")
+
+
+def permission_owner(nodes, controller):
+    # Permission UI may report the requesting package in accessibility nodes.
+    # This is only used with a verified GrantPermissionsActivity window.
+    trusted = {controller, PKG, "com.android.systemui"}
+    return (any(n.get("package") in (controller, PKG) for n in nodes)
+            and not any(n.get("clickable") == "true" and n.get("package") not in trusted
+                        for n in nodes))
+
+
 async def wait_after_submit():
     # A window change can occur between a UI dump and dumpsys. Require
     # matching foreground checks around each of two consecutive clean dumps.
@@ -318,6 +338,14 @@ async def wait_after_submit():
             # windows before handoff, without tapping or choosing a permission.
             xml = await form_xml(windows=True) if grant else await form_xml()
             tree = ET.fromstring(xml)
+            nodes = list(tree.iter("node"))
+            if grant:
+                foreground = permission_foreground(tree)
+                if not foreground:
+                    # Some Android builds omit the focused root in --windows.
+                    # Inspect the active UI separately, keeping both scans.
+                    foreground = list(ET.fromstring(await form_xml()).iter("node"))
+                    nodes.extend(foreground)
             if await shell(check, 3) != focus:
                 reason = "Window transition"
                 previous = None
@@ -326,14 +354,13 @@ async def wait_after_submit():
             reason = "Screen unavailable"
             previous = None
             continue
-        owner = grant["pkg"] if grant else PKG
-        allowed = {PKG, owner}
         if grant:
-            # The multi-window dump also includes Android's navigation bars.
-            allowed.add("com.android.systemui")
-        nodes = list(tree.iter("node"))
-        if not any(n.get("package") == owner for n in nodes) or any(
-                n.get("package") not in allowed and n.get("clickable") == "true" for n in nodes):
+            if not permission_owner(foreground, grant["pkg"]):
+                reason = "Unverified permission window"
+                previous = None
+                continue
+        elif not any(n.get("package") == PKG for n in nodes) or any(
+                n.get("package") != PKG and n.get("clickable") == "true" for n in nodes):
             reason = "Obscured screen"
             previous = None
             continue

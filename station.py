@@ -525,6 +525,7 @@ LOGIN_ERRORS = {
     "Credential window": "An Android credential or autofill window remained open.",
     "System window": "Android System UI or the launcher took focus.",
     "Other window": "Another window remained in front of QSO One.",
+    "Unverified permission window": "Android permission dialog ownership could not be verified.",
     "Obscured screen": "The Android screen could not be verified as QSO One.",
     "Screen unavailable": "Android did not return a readable screen.",
     "Screen unstable": "QSO One returned too late to verify the screen twice.",
