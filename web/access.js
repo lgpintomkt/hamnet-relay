@@ -5,7 +5,34 @@ window.stationAccess = function (connect) {
   const main = get("connect"), forget = get("forget-browser");
   const input = get("callsign"), intro = get("intro"), panel = get("contacts");
   let status, timer, code, working = false;
-
+  const licensed = get("licensed"), privacy = get("include-diag");
+  const auto = get("auto-use"), otp = get("qso-otp");
+  let required = false;
+  let saved = false;
+  function resetLogin() {
+    auto.checked = false;
+    otp.value = "";
+  }
+  if (auto) auto.onchange = syncSetup;
+  function syncSetup() {
+    privacy.disabled = !licensed.checked;
+    if (privacy.disabled) privacy.checked = false;
+    if (auto) {
+      auto.disabled = !licensed.checked || !saved || get("auto-box").hidden;
+      if (auto.disabled || !auto.checked) resetLogin();
+      get("auto-fields").hidden = !auto.checked || !saved;
+      get("manual-warning").hidden = required || !!(auto.checked && saved) || status !== "approved";
+    }
+    get("setup-hint").textContent = !licensed.checked
+      ? "Confirm your licence above to enable the diagnostics option."
+      : privacy.checked ? "Continue with identified diagnostics."
+      : "Continue without callsign or account.";
+  }
+  if (licensed && privacy) {
+    licensed.onchange = privacy.onchange = syncSetup;
+    licensed.checked = privacy.checked = false;
+    syncSetup();
+  }
   function add(tag, text, parent = panel) {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -66,6 +93,13 @@ window.stationAccess = function (connect) {
 
   function render(data) {
     const previous = status;
+    const box = get("save-login");
+    if (box) {
+      get("profiles").hidden = !data.profiles;
+      if (!data.profiles || previous !== "approved") box.checked = false;
+      get("delete-profile").hidden = !data.saved;
+      get("profile-state").textContent = data.saved ? "Saved profile available on this browser" : "";
+    }
     status = data.status;
     const pending = status === "pending", fresh = status === "new";
     const station = data.station;
@@ -73,9 +107,30 @@ window.stationAccess = function (connect) {
     get("station-name").textContent = [station.name, station.location, station.municipality, station.country].filter(Boolean).join(" · ");
     get("call-label").hidden = !fresh;
     main.hidden = pending;
+    const setup = get("setup-options");
+    if (setup) {
+      setup.hidden = status !== "approved";
+      if (auto) {
+        required = !!data.requireOtp;
+        get("auto-box").hidden = !data.autoLogin || setup.hidden;
+        get("enroll-help").hidden = !data.autoLogin || !!data.hasLogin;
+        get("browser-ref").textContent = data.browserRef || "";
+        if (saved !== !!data.hasLogin || previous !== "approved") resetLogin();
+        saved = !!data.hasLogin;
+        get("auto-caption").textContent = saved ? "Use automatic login" : "Automatic login · enrollment required";
+        get("remove-login").hidden = !saved && !data.legacyLogin;
+        get("remove-login").textContent = saved ? "Delete saved login" : "Delete old HTTP login";
+        syncSetup();
+      }
+      if (setup.hidden || previous !== "approved") {
+        licensed.checked = privacy.checked = false;
+        syncSetup();
+      }
+    }
     const mic = get("join-mic");
     if (mic) mic.hidden = status !== "approved" || !window.canShareMic?.();
     main.firstChild.textContent = fresh ? "Request access " : "Connect ";
+    if (required && !pending && !fresh) main.firstChild.textContent = "Connect with authenticator ";
     forget.hidden = fresh;
     forget.textContent = pending ? "Cancel request" : "Forget this browser";
     panel.hidden = !pending;
@@ -100,6 +155,7 @@ window.stationAccess = function (connect) {
     if (working) return;
     working = true;
     // Keep the browser gesture for audio while rechecking access.
+    const requested = action === "connect" && !!auto?.checked;
     let mic;
     clearTimeout(timer);
     main.disabled = forget.disabled = true;
@@ -107,7 +163,7 @@ window.stationAccess = function (connect) {
       if (action === "connect" && status === "approved" &&
           get("share-mic")?.checked && window.canShareMic?.())
         mic = window.prepareMic();
-      if (action === "request" || action === "forget") {
+      if (["request", "forget", "delete-profile", "remove-login"].includes(action)) {
         const response = await fetch("/access/" + action, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ callsign: input.value }),
@@ -129,7 +185,25 @@ window.stationAccess = function (connect) {
       if (action === "request" && status === "new")
         intro.textContent = "Allow cookies for this station and try again.";
       if (action === "connect" && status === "approved") {
-        connect(mic);
+        const box = get("save-login");
+        const useProfile = !!(data.profiles && box?.checked);
+        if (box) box.checked = false;
+        const useOtp = data.autoLogin && saved && auto?.checked && !auto.disabled;
+        if (requested && !useOtp) {
+          intro.textContent = "Auto login is no longer available. Review your enrollment.";
+          return;
+        }
+        if (required && !useOtp) {
+          intro.textContent = "This station requires automatic login. Confirm your licence and select automatic login.";
+          return;
+        }
+        if (useOtp && !/^[0-9]{6}$/.test(otp.value)) {
+          intro.textContent = "Enter the six-digit WebDV authenticator code.";
+          otp.focus();
+          return;
+        }
+        if (useOtp) connect(mic, false, otp.value);
+        else connect(mic, useProfile);
         mic = null;
       }
     } catch {
@@ -145,7 +219,19 @@ window.stationAccess = function (connect) {
     if (event.key === "Enter") main.click();
   };
   main.onclick = () => update(status === "new" ? "request" : "connect");
-  forget.onclick = () => update("forget");
+  if (get("save-login")) get("save-login").checked = false;
+  if (get("delete-profile")) get("delete-profile").onclick = () => {
+    if (confirm("Delete this browser’s QSO One backup from the station?")) update("delete-profile");
+  };
+  if (get("remove-login")) get("remove-login").onclick = () => {
+    if (confirm("Delete the QSO One login saved for this browser?")) update("remove-login");
+  };
+  forget.onclick = () => {
+    if (saved && !confirm("Forget this browser and delete its saved QSO One login?")) return;
+    if (get("delete-profile")?.hidden === false &&
+        !confirm("Forget this browser and delete its saved QSO One backup?")) return;
+    update("forget");
+  };
   window.refreshAccess = () => update();
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && !get("idle").hidden) update();

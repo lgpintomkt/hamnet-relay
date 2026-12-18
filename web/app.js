@@ -42,6 +42,7 @@ function lift(s) {
 }
 function mute(s) {
   if (!s) return;
+  s.pausedMic = null;
   releaseFrame(s);
   s.joinMic?.cancel();
   s.joinMic = null;
@@ -62,6 +63,7 @@ function stop(s, msg = "") {
   frames.hidden = true;
   frames.width = 0;
   $("#play").hidden = true;
+  $("#cancel").hidden = false;
   $("#approval").hidden = true;
   clearTimeout(s.timeout);
   clearTimeout(s.lost);
@@ -111,7 +113,7 @@ $("#volume").oninput();
 async function drawScreen(s, blob) {
   const bitmap = await createImageBitmap(blob);
   try {
-    if (!valid(s)) return;
+    if (!valid(s) || s.saving) return;
     if (frames.width !== bitmap.width || frames.height !== bitmap.height) {
       frames.width = bitmap.width;
       frames.height = bitmap.height;
@@ -306,12 +308,30 @@ softKeys.onblur = () => {
   flushTyping(current);
 };
 
-function startSignal(s) {
+function onboardingQuery() {
+  const panel = $("#setup-options");
+  if (!panel || panel.hidden) return "";
+  const license = $("#licensed"), privacy = $("#include-diag");
+  const choice = license.checked ? (privacy.checked ? "include" : "exclude") : "";
+  const login = $("#auto-use");
+  if ($("#qso-otp")) $("#qso-otp").value = "";
+  if (login) login.checked = false;
+  license.checked = privacy.checked = false;
+  license.onchange?.();
+  return choice ? "?setup=" + choice : "";
+}
+
+function startSignal(s, code) {
   const ws = (s.ws = new WebSocket(
     (location.protocol === "https:" ? "wss://" : "ws://") +
       location.host +
-      "/session",
+      (code ? "/otp-session" : s.useProfile ? "/profile-session" : "/session") + onboardingQuery(),
   ));
+  if (code) ws.onopen = () => {
+    ws.onopen = null;
+    if (valid(s)) ws.send(code);
+    code = null;
+  };
   ws.onclose = () =>
     stop(s, "Connection lost. Check the station and try again.");
   let queue = Promise.resolve();
@@ -319,6 +339,7 @@ function startSignal(s) {
     queue = queue
       .then(async () => {
         if (!valid(s)) return;
+        if (s.saving && typeof e.data !== "string") return;
         if (s.frames && typeof e.data !== "string") {
           await drawScreen(s, e.data);
           return;
@@ -334,9 +355,14 @@ function startSignal(s) {
           }
           send(s, { type: "frame" });
         }
-        if (m.unchanged && s.frames) send(s, { type: "frame" });
+        if (m.unchanged && s.frames && !s.saving) send(s, { type: "frame" });
         if (m.keyboardOK === false) notice("Android could not enter that key or text.");
         if (m.pointerOK === false) notice("Tap failed. Try again.");
+        if (m.saved === true) {
+          stop(s);
+          $("#intro").textContent = "Profile saved on the station.";
+          return;
+        }
         if (m.error) throw Error(m.error);
         if (m.approval) {
           $("#code").textContent = m.approval;
@@ -353,9 +379,9 @@ function startSignal(s) {
       .catch((e) => stop(s, e.message));
   };
 }
-function connect(mic) {
+function connect(mic, useProfile = false, code = null) {
   if (current) return mic?.cancel?.();
-  const s = (current = { progress: 0, candidates: [], keys: new Set() });
+  const s = (current = { useProfile: useProfile === true, progress: 0, candidates: [], keys: new Set() });
   if (mic?.cancel) s.joinMic = mic;
   $("#error").textContent = "";
   $("#idle").hidden = true;
@@ -365,16 +391,34 @@ function connect(mic) {
   s.timeout = setTimeout(
     () =>
       stop(s, "Timed out waiting for Android video. Check Cuttlefish and ADB."),
-    tunnel ? 455000 : 335000,
+    s.useProfile ? 780000 : tunnel ? 455000 : 335000,
   );
   try {
-    startSignal(s);
+    startSignal(s, code);
   } catch (e) {
     stop(s, e.message);
   }
 }
 $("#connect").onclick = connect;
-$("#end").onclick = $("#cancel").onclick = () => stop(current);
+$("#cancel").onclick = () => stop(current);
+$("#end").onclick = () => {
+  const s = current;
+  if (!s?.useProfile || !s.active) return stop(s);
+  mute(s);
+  s.voice?.close();
+  s.saving = true;
+  s.active = false;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  document.body.classList.remove("connected");
+  document.body.classList.add("waiting");
+  $("#cancel").hidden = true;
+  $("#live").hidden = true;
+  $("#loading").hidden = false;
+  $("#idle").hidden = true;
+  progress(s, "Saving Android disk… Keep this tab open.", 95);
+  s.timeout = setTimeout(() => stop(s, "Save confirmation timed out."), 390000);
+  send(s, {type: "stop", save: true});
+};
 $("#back").onclick = () => send(current, { type: "back" });
 $("#full").onclick = async () => {
   try {
@@ -527,10 +571,10 @@ $("#talk").onclick = async () => {
           stop(s, "Android did not accept the microphone.");
       }, 15000);
     }
-    if (valid(s) && s.track) {
+    if (valid(s) && s.track === track && !s.pausedMic) {
       $("#talk").setAttribute("aria-pressed", "true");
       $("#talk span").textContent = "Mic on";
-      notice("Microphone shared with Android. Use QSO One’s PTT to talk.");
+      notice("Mic on. Switching tabs pauses it until you return.");
     }
   } catch (e) {
     track?.stop();
@@ -585,10 +629,49 @@ window.onblur = () => {
   releaseKeys(current);
 };
 window.onpagehide = () => stop(current);
-document.onvisibilitychange = () => {
-  if (document.hidden && current) {
-    lift(current);
-    mute(current);
+document.onvisibilitychange = async () => {
+  const s = current;
+  if (!s) return;
+  if (document.hidden) {
+    releaseFrame(s);
+    lift(s);
+    releaseKeys(s);
+    const track = s.track;
+    if (!s.active || !track || track.readyState !== "live" ||
+        (!track.enabled && s.pausedMic?.track !== track)) return mute(s);
+    // Keep the existing grant and sender. Invalidate any earlier resume attempt.
+    track.enabled = false;
+    s.pausedMic = { track };
+    $("#talk").setAttribute("aria-pressed", "false");
+    $("#talk span").textContent = "Mic paused";
+    return;
+  }
+  const pause = s.pausedMic;
+  if (!pause) return;
+  const { track } = pause;
+  const pending = () => valid(s) && s.pausedMic === pause &&
+    s.track === track && !document.hidden;
+  let timer;
+  try {
+    if (s.voice) await Promise.race([
+      s.voice.resume(),
+      new Promise((_, reject) => { timer = setTimeout(reject, 3000); }),
+    ]);
+    if (!pending()) return;
+    if (!s.active || track.readyState !== "live" || track.muted)
+      throw Error("Mic unavailable");
+    s.pausedMic = null;
+    track.enabled = true;
+    $("#talk").setAttribute("aria-pressed", "true");
+    $("#talk span").textContent = "Mic on";
+    notice("Mic resumed. Hold QSO One’s PTT to talk.");
+  } catch {
+    if (pending()) {
+      mute(s);
+      notice("Mic off. Tap the mic button to reconnect.");
+    }
+  } finally {
+    clearTimeout(timer);
   }
 };
 

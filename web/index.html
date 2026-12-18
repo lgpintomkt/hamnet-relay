@@ -135,6 +135,68 @@
           <input type="checkbox" id="share-mic" checked>
           Share microphone when connected
         </label>
+        <div id="profiles" hidden>
+          <label><input id="save-login" type="checkbox" autocomplete="off"> Save login info</label>
+          <p>Stores this emulator’s changes, including other app data. Starts more slowly.</p>
+          <span id="profile-state" role="status"></span>
+          <details>
+            <summary>How is my login protected?</summary>
+            <p>Check this each time to restore your saved QSO One profile and update it
+              when you press Disconnect. Leave it unchecked for a fresh session.
+              Closing the tab skips saving. Android may still ask you to sign in.</p>
+            <p>The station encrypts your Android disk changes, including accounts,
+              messages, settings and other activity inside this guest. Your approved browser cookie unlocks it. Anyone
+              with that cookie or access to this browser could use it. The station
+              can access your data during use. Use a private device and trusted VPN.</p>
+            <p>Delete the backup below or forget this browser. Losing your cookie
+              prevents recovery. Access expiry or revocation also ends access.</p>
+          </details>
+          <button type="button" id="delete-profile" hidden>Delete saved login and settings</button>
+        </div>
+        <section id="setup-options" hidden aria-labelledby="setup-heading">
+          <div class="setup-header">
+            <strong id="setup-heading">QSO One setup</strong>
+            <span>This session</span>
+          </div>
+          <label>
+            <input id="licensed" type="checkbox" autocomplete="off">
+            <span>I’m a licensed amateur radio operator
+              <small>Answer “Yes, I’m licensed” in QSO One for me.</small>
+            </span>
+          </label>
+          <label>
+            <input id="include-diag" type="checkbox" autocomplete="off" disabled>
+            <span>Include my callsign and account in diagnostics
+              <small>Off by default. QSO One still records connection activity.</small>
+            </span>
+          </label>
+          <div id="auto-box" hidden>
+            <label>
+              <input id="auto-use" type="checkbox" autocomplete="off" disabled>
+              <span id="auto-caption">Use automatic login</span>
+            </label>
+            <div id="enroll-help" hidden>
+              <strong>Set up automatic login</strong>
+              <small>Use the normal Internet, preferably on a desktop computer. Ask the station
+                for your offline enrollment file using this browser reference.</small>
+              <code id="browser-ref"></code>
+              <small>Verify the file with the station, open it locally, then email only the encrypted
+                .webdv reply over ordinary Internet. Never use HAMNET, Winlink RF or radio for the files.
+                Reload here after approval. Old HTTP logins are disabled. Delete any old login before enrolling.</small>
+            </div>
+            <div id="auto-fields" hidden>
+              <label for="qso-otp">WebDV authenticator code</label>
+              <input id="qso-otp" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+                     placeholder="000000" autocomplete="off" spellcheck="false">
+              <small>Use a fresh code for each connection. This HTTP session can be intercepted.
+                Only continue if you trust this station and network.</small>
+            </div>
+            <button type="button" id="remove-login" hidden>Delete saved login</button>
+          </div>
+          <div id="setup-hint" role="status">Leave both unchecked to answer in QSO One.</div>
+        </section>
+        <p id="manual-warning" hidden>Manual login sends your keystrokes, including passwords,
+          over unencrypted HTTP. Anyone monitoring the connection could read them.</p>
         <button id="connect" class="primary">
           Reconnect <svg><use href="#arrow" /></svg>
         </button>

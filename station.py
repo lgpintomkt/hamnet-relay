@@ -14,6 +14,8 @@ from pathlib import Path
 from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
 
 import access
+import profiles
+import enrollment
 import android
 from android import Problem
 
@@ -267,7 +269,20 @@ async def signal_loop(ws):
 # fixed-size audio frames, never SDP, ICE candidates or arbitrary control.
 bridge = None
 voice = None
+PROFILE_TOKEN = web.ResponseKey("profile_token", str) if hasattr(web, "ResponseKey") else "profile_token"
+SAVE_REQUESTED = web.ResponseKey("save_requested", bool) if hasattr(web, "ResponseKey") else "save_requested"
+SAVE_ENABLED = os.getenv("RELAY_OVERLAYS") == "1"
 AUTO_AUDIO = os.getenv("RELAY_AUTO_AUDIO") == "1"
+DISPLAY = os.getenv("RELAY_DISPLAY", "png")
+# Width, JPEG quality, max active FPS, target image payload bytes/second.
+PROFILES = {
+    "economy": (360, 0.62, 4, 48000),
+    "balanced": (540, 0.76, 10, 100000),
+    "fast": (480, 0.65, 15, 200000),
+    "turbo": (480, 0.60, 20, 350000),
+}
+# Idle wait and time spent at active speed following an input, in seconds.
+DISPLAY_TIMING = {"fast": (0.25, 2.5), "turbo": (0.15, 3.0)}
 audio_phase = "waiting"
 audio_levels = {}
 last_beat = 0.0
@@ -284,6 +299,7 @@ async def audio_status(req):
     online = bridge_online()
     return web.json_response({"automatic": AUTO_AUDIO, "online": online,
                               "phase": audio_phase if online else "offline",
+                              "display": voice.stats if voice else {},
                               "operator": bool(voice and voice.client is not None and
                                                not voice.client.closed),
                               "levels": audio_levels if online and voice else {}})
@@ -295,11 +311,49 @@ class Voice:
         self.key = secrets.token_urlsafe(32)
         self.client = None
         self.ready = False
+        self.video = False
+        self.pending = None
+        self.retry = 0
+        self.stats = dict(source="starting", frames=0, bytes=0, samples=0, misses=0)
+
+    def picture(self, data):
+        # A fresh challenge per pull prevents late responses crossing sessions.
+        if not self.pending or len(data) > 98304 + 17:
+            return
+        token, future = self.pending
+        if not future.done() and data.startswith(token):
+            jpeg = data[len(token):]
+            valid = jpeg.startswith(b"\xff\xd8\xff") and jpeg.endswith(b"\xff\xd9")
+            future.set_result(jpeg if valid else None)
+
+    async def pull(self, profile):
+        if (voice is not self or not self.video or self.owner.closed
+                or time.monotonic() < self.retry):
+            return None
+        token = b"\x00" + secrets.token_bytes(16)
+        future = a.get_running_loop().create_future()
+        self.pending = token, future
+        try:
+            async with a.timeout(0.35):
+                await self.owner.send_json({"session": self.key, "pull": token.hex(),
+                                            "width": profile[0], "quality": profile[1]})
+                jpeg = await future
+                if jpeg and voice is self:
+                    return jpeg
+        except (TimeoutError, ConnectionError):
+            pass
+        finally:
+            self.pending = None
+        self.retry = time.monotonic() + 3
+        self.stats["misses"] += 1
+        return None
 
     async def close(self):
         global voice
         if voice is self:
             voice = None
+        if self.pending and not self.pending[1].done():
+            self.pending[1].set_result(None)
         if self.client:
             await self.client.close()
         if not self.owner.closed:
@@ -357,6 +411,9 @@ async def station_bridge(req):
             if not current or current.owner is not ws:
                 continue
             if message.type == WSMsgType.BINARY:
+                if message.data.startswith(b"\x00"):
+                    current.picture(message.data)
+                    continue
                 if (len(message.data) == 363 and message.data.startswith(current.key.encode())
                         and current.ready and current.client):
                     try:
@@ -368,9 +425,11 @@ async def station_bridge(req):
                 break
             if data.get("session") != current.key:
                 continue
-            if isinstance(data.get("levels"), dict):
+            if data.get("video") is True and DISPLAY in PROFILES:
+                current.video = True
+            elif isinstance(data.get("levels"), dict):
                 audio_levels = {k: v for k, v in data["levels"].items()
-                                if k in ("mic", "output", "micPeak", "outputPeak", "tx", "rx")
+                                if k in ("mic", "output", "micPeak", "outputPeak", "tx", "rx", "videoBytes", "decoded")
                                 and type(v) is int and 0 <= v < 2**53}
             elif data.get("ready"):
                 audio_phase = "connected"
@@ -401,7 +460,8 @@ async def voice_peer(current):
             current.forward, read = await a.wait_for(connect_cvd(http, Signals()), 20)
             if current is voice:
                 audio_phase = "negotiating"
-                await current.owner.send_json({"start": current.key})
+                await current.owner.send_json({"start": current.key, **(
+                    {"display": DISPLAY} if DISPLAY in PROFILES else {})})
                 await read()
     except Exception as exc:
         if current is voice:
@@ -447,12 +507,41 @@ async def display_keyboard(data):
     return False
 
 
+AUTO_LOGIN = (os.getenv("RELAY_AUTO_LOGIN") == "1" and not SAVE_ENABLED
+              and os.getenv("RELAY_DIALOG_PROBE") != "1")
+REQUIRE_OTP = os.getenv("RELAY_REQUIRE_OTP") == "1"
+LOGIN_TOKEN = web.ResponseKey("login_token", tuple) if hasattr(web, "ResponseKey") else "login_token"
+ONBOARDING = web.ResponseKey("onboarding", str) if hasattr(web, "ResponseKey") else "onboarding"
+
+
 async def screen_loop(ws):
     """Attach audio only for the lifetime of an approved screen session."""
     async def notify(text):
         await ws.send_json({"stage": text})
 
-    await a.wait_for(android.prepare(notify), 60)
+    if os.getenv("RELAY_NOTIFICATIONS") == "1":
+        await android.shell("pm grant com.qsoone.qso_one android.permission.POST_NOTIFICATIONS")
+    choices = ws.get(ONBOARDING, "")
+    # Older clients sent "both" to opt OUT. Only the new explicit value opts in.
+    licensed = choices in ("licensed", "both", "exclude", "include")
+    await a.wait_for(android.prepare(notify, licensed=licensed,
+                                     private=(choices != "include") if licensed else None), 60)
+    login = ws.get(LOGIN_TOKEN)
+    if AUTO_LOGIN and isinstance(login, tuple) and licensed:
+        await notify("Checking the QSO One sign-in screen")
+        try:
+            async with a.timeout(55):
+                await android.sign_in(lambda: enrollment.credentials(ACCESS, *login),
+                                      display_keyboard, notify)
+        except (Problem, TimeoutError, OSError, a.IncompleteReadError):
+            raise Problem("Auto login stopped before sharing the screen. Check setup and enrollment.") from None
+    if os.getenv("RELAY_FAST_UI") == "1":
+        try:
+            await android.shell("settings put global window_animation_scale 0 && "
+                                "settings put global transition_animation_scale 0 && "
+                                "settings put global animator_duration_scale 0", 4)
+        except (Problem, TimeoutError, OSError, a.IncompleteReadError):
+            logging.warning("Could not disable guest animations")
     await notify("Loading Android display")
     global voice, audio_phase, audio_levels
     if AUTO_AUDIO and not bridge_online():
@@ -487,16 +576,45 @@ async def screen_commands(ws, touch):
     frame_requested = a.Event()
     clock = a.get_running_loop()
 
+    current = voice
+    profile = PROFILES.get(DISPLAY)
+    idle_wait, active_time = DISPLAY_TIMING.get(DISPLAY, (0.45, 1.5))
+    activity = a.Event()
+    active_until = 0
+
     async def frames():
         previous = None
         earliest = 0
         while True:
             await frame_requested.wait()
-            await a.sleep(max(0, earliest - clock.time()))
-            earliest = clock.time() + 1
-            frame = await android.screen_png()
-            digest = hashlib.sha256(frame).digest()
             frame_requested.clear()
+            await a.sleep(max(0, earliest - clock.time()))
+            if (profile and current and current is voice and current.video
+                    and time.monotonic() >= current.retry and clock.time() >= active_until):
+                # A new command wakes idle polling without bypassing the RF budget.
+                activity.clear()
+                try:
+                    await a.wait_for(activity.wait(), idle_wait)
+                except TimeoutError:
+                    pass
+            start = clock.time()
+            frame = await current.pull(profile) if profile and current else None
+            fast = frame is not None
+            if not fast:
+                frame = await android.screen_png()
+            digest = hashlib.sha256(frame).digest()
+            interval = 1.0
+            if fast:
+                interval = max(1 / profile[2], len(frame) / profile[3] if digest != previous else 0)
+            earliest = start + interval
+            if current:
+                stats = current.stats
+                stats.update(source="jpeg" if fast else "png",
+                             captureMs=round((clock.time() - start) * 1000))
+                stats["samples"] += 1
+                if digest != previous:
+                    stats["frames"] += 1
+                    stats["bytes"] += len(frame)
             if digest == previous:
                 await ws.send_json({"unchanged": True})
             else:
@@ -504,6 +622,7 @@ async def screen_commands(ws, touch):
                 previous = digest
 
     async def commands():
+        nonlocal active_until
         deadline = 0
         while True:
             if touch.last and clock.time() >= deadline:
@@ -520,6 +639,8 @@ async def screen_commands(ws, touch):
             data = message.json()
             kind = data.get("type")
             if kind == "stop":
+                if data.get("save") is True:
+                    ws[SAVE_REQUESTED] = True
                 return
             if kind == "frame":
                 frame_requested.set()
@@ -540,6 +661,9 @@ async def screen_commands(ws, touch):
                 await android.shell("input keyevent KEYCODE_BACK")
             else:
                 raise Problem("Unsupported display command. Reload the page.")
+            if kind in ("pointer", "keyboard", "back"):
+                active_until = clock.time() + active_time
+                activity.set()
 
     await race(commands(), frames())
 
@@ -554,16 +678,39 @@ async def fresh_session(ws, *, remote=False):
 
 
 async def _fresh_session(ws, *, remote):
-    await ws.send_json({"stage": "Starting a fresh Android device"})
+    token = ws.get(PROFILE_TOKEN) if remote else None
+    fingerprint = None
+    stage = "Starting your private Android disk. This can take several minutes." if token else "Starting a fresh Android device"
+    await ws.send_json({"stage": stage})
     try:
         reader, writer = await a.open_unix_connection(str(GUEST_SOCKET))
     except OSError as exc:
         raise Problem("Fresh Android is unavailable. Check the guest manager.") from exc
 
     async def boot():
-        if await a.wait_for(reader.readline(), 240) != b"READY\n":
+        nonlocal fingerprint
+        if SAVE_ENABLED:
+            writer.write(b"P" if token else b"T")
+            await writer.drain()
+        if token:
+            try:
+                async with a.timeout(210):
+                    fingerprint = await profiles.begin(ACCESS, token, reader, writer)
+            except (a.IncompleteReadError, ConnectionError) as exc:
+                raise Problem("Private disk unavailable. Check the station manager or connect unchecked.") from exc
+        if await a.wait_for(reader.readline(), 410 if token else 240) != b"READY\n":
+            if token:
+                raise Problem("Private Android boot failed. Saved data unchanged. Check the manager log.")
             raise Problem("Could not start a fresh Android device.")
         return True
+
+    async def keepalive():
+        # Consume websocket heartbeats while the disk archive is in transit.
+        # No more operator control messages are acted on after Disconnect.
+        while True:
+            msg = await ws.receive()
+            if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR, WSMsgType.CLOSING):
+                raise Problem("Browser disconnected during save.")
 
     async def monitor():
         await reader.read(1)
@@ -582,7 +729,17 @@ async def _fresh_session(ws, *, remote):
             await a.gather(browser, startup, return_exceptions=True)
         if browser.cancelled() and startup.result():
             display = screen_loop if remote else signal_loop
+            if token:
+                profiles.status(ACCESS, token)
             await race(display(ws), monitor())
+            if token and ws.get(SAVE_REQUESTED):
+                try:
+                    async with a.timeout(360):
+                        await race(profiles.finish(ACCESS, token, fingerprint, reader, writer), keepalive())
+                except Exception as exc:
+                    logging.warning("Profile save failed (%s)", type(exc).__name__)
+                    raise Problem("Profile save failed. Previous backup unchanged. Check station support.") from None
+                await ws.send_json({"saved": True})
     finally:
         writer.close()
         await writer.wait_closed()
@@ -650,9 +807,33 @@ async def browser_access(req):
         raise web.HTTPForbidden()
     token = req.cookies.get(access.COOKIE, "")
     if req.method == "GET":
-        return web.json_response({"enabled": True, **ACCESS.public, **ACCESS.state(token)})
+        state = ACCESS.state(token)
+        state["requireOtp"] = REQUIRE_OTP
+        if AUTO_LOGIN and ACCESS.remember and state["status"] == "approved":
+            state["autoLogin"] = True
+            state["hasLogin"] = enrollment.status(ACCESS, token)
+            state["browserRef"] = access.digest(token)[:16]
+            with ACCESS.transaction() as db:
+                state["legacyLogin"] = bool(db.execute("SELECT 1 FROM qso_login WHERE owner=?",
+                                                        (access.digest(token),)).fetchone())
+        if SAVE_ENABLED and ACCESS.remember and state["status"] == "approved":
+            state["profiles"] = True
+            state["saved"] = profiles.status(ACCESS, token)
+        return web.json_response({"enabled": True, **ACCESS.public, **state})
     if req.headers.get("Origin") != "http://" + req.host or req.content_type != "application/json":
         raise web.HTTPForbidden()
+    if req.path == "/access/remove-login":
+        if not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
+            raise web.HTTPForbidden()
+        enrollment.status(ACCESS, token, delete=True)
+        return web.json_response({"ok": True})
+    if req.path == "/access/delete-profile":
+        if not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
+            raise web.HTTPForbidden()
+        if busy.locked():
+            return web.json_response({"error": "Delete when the station is idle."}, status=400)
+        profiles.status(ACCESS, token, delete=True)
+        return web.json_response({"saved": False})
     if req.path == "/access/forget":
         ACCESS.forget(token)
         response = web.json_response({"status": "new"})
@@ -672,6 +853,14 @@ async def browser_access(req):
 async def station(request):
     origin = request.headers.get("Origin", "")
     remote = via_tunnel(request)
+    otp_session = request.path == "/otp-session"
+    if otp_session and not (remote and AUTO_LOGIN and ACCESS and ACCESS.remember):
+        raise web.HTTPForbidden()
+    if remote and REQUIRE_OTP and not otp_session:
+        raise web.HTTPForbidden()
+    if request.path == "/profile-session" and not (
+            remote and SAVE_ENABLED and ACCESS and ACCESS.remember):
+        raise web.HTTPForbidden()
     allowed = tunnel_origins() if remote else ORIGINS
     if origin not in allowed or origin.split("://")[-1] != request.host:
         raise web.HTTPForbidden()
@@ -695,6 +884,22 @@ async def station(request):
                     state = ACCESS.state(request.cookies.get(access.COOKIE, ""), consume=True)
                     if state["status"] != "approved":
                         raise Problem("Request approval before connecting.")
+                    if request.path == "/profile-session":
+                        if not SAVE_ENABLED or not ACCESS.remember:
+                            raise Problem("Profile saving unavailable.")
+                        ws[PROFILE_TOKEN] = request.cookies[access.COOKIE]
+                    ws[ONBOARDING] = request.query.get("setup", "")
+                    if otp_session:
+                        if ws[ONBOARDING] not in ("include", "exclude"):
+                            raise Problem("Confirm your licence first.")
+                        token = request.cookies[access.COOKIE]
+                        message = await ws.receive(timeout=8)
+                        if message.type != WSMsgType.TEXT or len(message.data) > 6:
+                            raise Problem("Enter a six-digit authenticator code.")
+                        revision = enrollment.authorize(ACCESS, token, message.data)
+                        ws[LOGIN_TOKEN] = (token, revision)
+                    elif request.query.get("login"):
+                        raise Problem("Reload WebDV to use authenticator sign-in.")
                     await fresh_session(ws, remote=True)
                 else:
                     await fresh_session(ws)
@@ -769,6 +974,10 @@ def build():
     app.router.add_get("/audio-status", audio_status)
     app.router.add_get("/bridge", station_bridge)
     app.router.add_get("/voice", operator_voice)
+    app.router.add_get("/otp-session", station)
+    app.router.add_post("/access/remove-login", browser_access)
+    app.router.add_post("/access/delete-profile", browser_access)
+    app.router.add_get("/profile-session", station)
     app.router.add_get("/session", station)
     app.router.add_static("/", ROOT)
     return app
