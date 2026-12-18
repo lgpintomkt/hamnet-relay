@@ -1,6 +1,7 @@
 """Only fixed commands to the existing Cuttlefish ADB server. No user-supplied shell."""
 
 import asyncio as a
+import os
 import re
 import xml.etree.ElementTree as ET
 
@@ -13,7 +14,7 @@ PKG = "com.qsoone.qso_one"
 SERIAL = "127.0.0.1:6520"
 
 
-async def _adb(service, seconds):
+async def _adb(service, seconds, *, limit=8 * 1024 * 1024, payload=None):
     async with a.timeout(seconds):
         reader, writer = await a.open_connection("127.0.0.1", 5037)
         try:
@@ -25,10 +26,13 @@ async def _adb(service, seconds):
                     raise Problem(
                         "ADB cannot reach Android. Check adb devices inside relay-android."
                     )
+            if payload is not None:
+                writer.write(payload)
+                await writer.drain()
             data = bytearray()
             while chunk := await reader.read(65536):
                 data.extend(chunk)
-                if len(data) > 8 * 1024 * 1024:
+                if len(data) > limit:
                     raise Problem("Android response exceeded the size limit.")
             return bytes(data)
         finally:
@@ -47,37 +51,58 @@ async def screen_png():
     return data
 
 
-def next_step(xml):
-    # Act only on exact, English QSO One onboarding choices, never on a credential field.
-    start = xml.find("<hierarchy")
-    end = xml.rfind("</hierarchy>")
+def next_step(xml, licensed=False, private=None):
+    """Match one observed QSO One screen. Never interact with a form."""
+    start, end = xml.find("<hierarchy"), xml.rfind("</hierarchy>")
     if start < 0 or end < start:
         return None
-    root = ET.fromstring(xml[start : end + 12])
-    choices = {}
+    root = ET.fromstring(xml[start:end + 12])
+    titles, buttons, switches = set(), {}, []
     for node in root.iter("node"):
-        if node.get("package") != PKG or node.get("enabled") != "true":
-            continue
-        if node.get("password") == "true" or node.get("class", "").endswith("EditText"):
+        kind = node.get("class", "").split(".")[-1]
+        if kind == "EditText" or node.get("password") == "true" or node.get("editable") == "true":
             return None
-        name = (node.get("text") or node.get("content-desc") or "").strip().lower()
-        if name not in ("later", "get started", "sign in", "log in", "login"):
+        if node.get("package") != PKG:
+            if node.get("clickable") == "true":
+                return None
             continue
-        if not (
-            node.get("clickable") == "true" or node.get("class", "").endswith("Button")
-        ):
-            continue
-        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-        if bounds:
-            x, y, r, b = map(int, bounds.groups())
-            if r > x and b > y:
-                choices[name] = ((x + r) // 2, (y + b) // 2)
-    for name in ("later", "get started", "sign in", "log in", "login"):
-        if name in choices:
-            return name, choices[name]
+        label = (node.get("text") or node.get("content-desc") or "").strip()
+        if kind == "Button":
+            if label in buttons:
+                return None
+            buttons[label] = node
+        elif kind == "Switch":
+            switches.append(node)
+        elif kind == "View" and label:
+            titles.add(label)
+    name = None
+    if "Update available" in titles and buttons.keys() == {"Later", "Open download page"}:
+        name = "Later"
+    elif {"QSO One", "Amateur radio, reimagined."} <= titles and buttons.keys() == {"Get Started"}:
+        name = "Get Started"
+    elif (licensed and "Are you a licensed amateur radio operator?" in titles
+          and buttons.keys() == {"Yes, I'm licensed", "No, not yet"}):
+        name = "Yes, I'm licensed"
+    elif (private is not None and {"Diagnostics", "Include my callsign and account"} <= titles
+          and buttons.keys() == {"Privacy policy", "Continue"} and len(switches) == 1):
+        switch = switches[0]
+        if switch.get("checkable") != "true" or switch.get("checked") not in {"true", "false"}:
+            return None
+        checked = switch.get("checked") == "true"
+        name = "Continue" if checked != private else ("Exclude callsign" if private else "Include callsign")
+    if not name or (switches and name not in ("Exclude callsign", "Include callsign", "Continue")):
+        return None
+    target = switches[0] if name.endswith("callsign") else buttons[name]
+    if target.get("enabled") != "true" or target.get("clickable") != "true":
+        return None
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", target.get("bounds", ""))
+    if bounds:
+        x, y, r, b = map(int, bounds.groups())
+        if r > x and b > y:
+            return name.lower(), ((x + r) // 2, (y + b) // 2)
 
 
-async def prepare(notify):
+async def prepare(notify, *, licensed=False, private=None):
     await notify("Checking Android")
     try:
         for _ in range(10):
@@ -96,10 +121,16 @@ async def prepare(notify):
         raise Problem(
             "ADB is unavailable. Run the ADB reconnect command in the guide."
         ) from None
+    if os.getenv("RELAY_DIALOG_PROBE") == "1":
+        return  # Leave onboarding to the operator during a diagnostic session.
     await notify("Preparing your screen")
+    deadline = a.get_running_loop().time() + 26
     seen = set()
-    for _ in range(3):
+    retries = 2
+    for _ in range(8):
         try:
+            if a.get_running_loop().time() >= deadline:
+                break
             await a.sleep(0.6)
             xml = await shell(
                 """umask 077
@@ -108,13 +139,136 @@ trap 'rm -f "$f"' EXIT
 uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
                 6,
             )
-            step = next_step(xml)
+            step = next_step(xml, licensed, private)
             if not step or step[0] in seen:
+                # A previous screen may still be visible during a transition.
+                # Never tap it twice or poll an editable form.
+                if (licensed and retries and "EditText" not in xml
+                        and (step or "<hierarchy" not in xml or "<node" not in xml)):
+                    retries -= 1
+                    continue
                 break
             name, (x, y) = step
             seen.add(name)
-            if PKG not in await shell("dumpsys window | grep mCurrentFocus"):
+            focus = await shell("dumpsys window | grep mCurrentFocus", 3)
+            if not re.search(r"\s" + re.escape(PKG) + "/", focus):
                 break
-            await shell(f"input tap {x} {y}")
-        except (ET.ParseError, TimeoutError, OSError, Problem):
+            if name == "yes, i'm licensed":
+                await notify("Confirming your licence in QSO One")
+            elif name == "exclude callsign":
+                await notify("Turning off callsign and account reporting")
+            elif name == "include callsign":
+                await notify("Including callsign and account in diagnostics")
+            elif name == "continue":
+                await notify("Applying your diagnostics choice")
+            await shell(f"input tap {x} {y}", 3)
+        except (ET.ParseError, TimeoutError, OSError, Problem, a.IncompleteReadError):
             break
+
+
+def login_form(xml):
+    """Match the observed English sign-in page, excluding registration and popups."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    fields, submit, labels = [], [], set()
+    for node in root.iter("node"):
+        kind = node.get("class", "").split(".")[-1]
+        if node.get("package") != PKG:
+            if node.get("clickable") == "true":
+                return None
+            continue
+        if kind == "EditText":
+            fields.append(node)
+            continue
+        label = (node.get("text") or node.get("content-desc") or "").strip()
+        labels.add(label)
+        if kind == "Button":
+            if label == "Sign in to your account":
+                submit.append(node)
+            elif label not in {"Sign In", "Sign Up", "Show password", "Forgot password?"}:
+                return None
+    if (len(submit) != 1 or [n.get("password") for n in fields] != ["false", "true"]
+            or not {"Email", "Password", "Forgot password?", "Show password"} <= labels):
+        return None
+    return fields + submit
+
+
+def target(node):
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+    if not bounds or node.get("clickable") != "true" or node.get("enabled") != "true":
+        raise Problem("Unavailable control")
+    x, y, r, b = map(int, bounds.groups())
+    if x >= r or y >= b:
+        raise Problem("Invisible control")
+    return (x + r) // 2, (y + b) // 2
+
+
+async def form_xml():
+    return await shell("""umask 077
+f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
+trap 'rm -f "$f"' EXIT
+uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """, 6)
+
+
+async def login_screen():
+    return login_form(await form_xml())
+
+
+async def verify_focus():
+    focus = await shell("dumpsys window | grep mCurrentFocus", 3)
+    if not re.search(r"\s" + re.escape(PKG) + "/", focus):
+        raise Problem("App lost focus")
+
+
+async def sign_in(load, keyboard, notify):
+    form = await login_screen()
+    if not form:
+        # Unknown prompt or different app version. No credentials loaded.
+        raise Problem("Unexpected login screen")
+    await notify("Signing in to QSO One")
+    for index in (0, 1):
+        field = form[index]
+        if field.get("text", "").strip() not in ("", ("Email", "Password")[index]):
+            raise Problem("Field not empty")
+        x, y = target(field)
+        await verify_focus()
+        await shell(f"input tap {x} {y}", 3)
+        await a.sleep(.3)
+        form = await login_screen()
+        if not form or form[index].get("focused") != "true":
+            raise Problem("Wrong field")
+        await verify_focus()
+        if not await keyboard({"text": load()[index]}):
+            raise Problem("Input unavailable")
+        await a.sleep(.25)
+        if "mInputShown=true" in await shell("dumpsys input_method | grep mInputShown", 3):
+            await verify_focus()
+            await shell("input keyevent KEYCODE_BACK", 3)
+            await a.sleep(.3)
+        form = await login_screen()
+        if not form or form[0].get("text") != load()[0]:
+            raise Problem("Email mismatch")
+    x, y = target(form[2])
+    await verify_focus()
+    await shell(f"input tap {x} {y}", 3)
+    await notify("Waiting for the QSO One login form to close")
+    # Keep display and controls disconnected until two consecutive clean snapshots.
+    # This detects form dismissal, not server-side authentication success.
+    clean = 0
+    for _ in range(5):
+        await a.sleep(.55)
+        tree = ET.fromstring(await form_xml())
+        await verify_focus()
+        nodes = [n for n in tree.iter("node") if n.get("package") == PKG]
+        if (not nodes or any(n.get("password") == "true" or
+                n.get("class", "").endswith("EditText") or
+                (n.get("text") or n.get("content-desc")) in {"Show password", "Sign in to your account"}
+                for n in nodes)):
+            clean = 0
+            continue
+        clean += 1
+        if clean == 2:
+            return
+    raise Problem("Sign-in not confirmed")

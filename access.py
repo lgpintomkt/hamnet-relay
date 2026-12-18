@@ -62,6 +62,21 @@ class Registry:
             db.execute("""CREATE TABLE IF NOT EXISTS browsers (
                 token TEXT PRIMARY KEY, call TEXT NOT NULL, code TEXT UNIQUE,
                 expires INTEGER, created INTEGER NOT NULL)""")
+            db.execute("CREATE TABLE IF NOT EXISTS profiles (owner TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
+            import enrollment
+            enrollment.initialize(db)
+            db.execute("CREATE TABLE IF NOT EXISTS qso_login (owner TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS clear_login AFTER DELETE ON browsers
+                          BEGIN DELETE FROM qso_login WHERE owner=OLD.token; END""")
+            db.execute("""CREATE TABLE IF NOT EXISTS overlay_blocks (
+                owner TEXT, generation BLOB, part INTEGER, data BLOB,
+                PRIMARY KEY(owner,generation,part)) WITHOUT ROWID""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS clear_overlay AFTER DELETE ON browsers
+                          BEGIN DELETE FROM overlay_blocks WHERE owner=OLD.token; END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS delete_overlay AFTER DELETE ON profiles
+                          BEGIN DELETE FROM overlay_blocks WHERE owner=OLD.owner; END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS clear_profile AFTER DELETE ON browsers
+                          BEGIN DELETE FROM profiles WHERE owner=OLD.token; END""")
 
     @contextmanager
     def transaction(self):
@@ -69,6 +84,8 @@ class Registry:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM browsers WHERE expires <= ?", (int(time.time()),))
+            db.execute("DELETE FROM enrollments WHERE until_ts <= ? AND record IS NULL", (int(time.time()),))
+            db.execute("UPDATE enrollments SET pending=NULL,until_ts=NULL WHERE until_ts <= ?", (int(time.time()),))
             yield db
 
     @staticmethod

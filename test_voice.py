@@ -37,7 +37,12 @@ class VoiceTest(AioHTTPTestCase):
         async with asyncio.timeout(12):
             await self.exercise()
 
-    async def exercise(self):
+    async def test_video_relay(self):
+        self.enterContext(patch.object(station, "DISPLAY", "balanced"))
+        async with asyncio.timeout(12):
+            await self.exercise(video=True)
+
+    async def exercise(self, video=False):
         async def guest(ws, remote):
             self.assertTrue(remote)
             await station.screen_loop(ws)
@@ -86,7 +91,11 @@ class VoiceTest(AioHTTPTestCase):
                     await screen.receive_json()
                     key = (await screen.receive_json())["voice"]
                     self.assertTrue(key)
-                    self.assertEqual((await bridge.receive_json())["start"], key)
+                    start = await bridge.receive_json()
+                    self.assertEqual(start["start"], key)
+                    if video:
+                        self.assertEqual(start["display"], "balanced")
+                        await bridge.send_json({"session": key, "video": True})
                     await bridge.send_json({"session": key, "signal": {"type": "offer"}})
                     self.assertEqual((await bridge.receive_json())["signal"]["received"], "offer")
                     async with client.ws_connect("/voice", origin=origin) as wrong:
@@ -101,6 +110,31 @@ class VoiceTest(AioHTTPTestCase):
                         await bridge.send_bytes(b"z" * 363)  # previous session
                         await bridge.send_bytes(key.encode() + b"y" * 320)
                         self.assertEqual(await voice.receive_bytes(), b"y" * 320)
+                        if video:
+                            with patch.object(station.android, "screen_png", return_value=b"PNG") as capture:
+                                jpeg = b"\xff\xd8\xfftest\xff\xd9"
+                                for i in range(3):
+                                    await screen.send_json({"type": "frame"})
+                                    request = await bridge.receive_json()
+                                    self.assertEqual(request["width"], 540)
+                                    token = bytes.fromhex(request["pull"])
+                                    if i:
+                                        await bridge.send_bytes(old + jpeg)
+                                    if i == 0:
+                                        # Audio must keep flowing during an outstanding display request.
+                                        await bridge.send_bytes(key.encode() + b"a" * 320)
+                                        self.assertEqual(await voice.receive_bytes(), b"a" * 320)
+                                    await bridge.send_bytes(token + (jpeg if i < 2 else b""))
+                                    old = token
+                                    if i == 0:
+                                        self.assertEqual(await screen.receive_bytes(), jpeg)
+                                    elif i == 1:
+                                        self.assertTrue((await screen.receive_json())["unchanged"])
+                                    else:
+                                        self.assertEqual(await screen.receive_bytes(), b"PNG")
+                                capture.assert_awaited_once()
+                                self.assertEqual(station.voice.stats["misses"], 1)
+                                self.assertEqual(station.voice.stats["frames"], 2)
                         await screen.send_json({"type": "stop"})
                         await voice.receive()
                         self.assertTrue(voice.closed)
