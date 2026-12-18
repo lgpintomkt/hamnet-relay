@@ -68,6 +68,50 @@ Open [http://localhost:9443](http://localhost:9443) for local testing. Leave the
 
 Follow the [shutdown instructions](docs/station.md) for your launch method. The manager leaves the old relay-android container alone.
 
+## Handling a WebDV enrollment email
+
+Station administrators can issue an offline enrollment file after approving the
+operator's browser. Keep the backend running with automatic login enabled.
+Verify the callsign, browser reference and destination email with the operator
+through a separate trusted channel. Use the **operator's callsign** from the
+request, even when the station name has a suffix.
+
+### Issue the offline file
+
+Start in the repository root in WSL. Replace the example values below.
+Keep enrollment files in a private folder outside Git.
+
+```bash
+tool="$PWD/tools/enroll.sh"
+ref=0123456789abcdef
+call=CT7AFY
+mkdir -p -m 700 "$HOME/webdv-enrollment" && cd "$HOME/webdv-enrollment" &&
+  sudo bash "$tool" issue "$ref" "$call" &&
+  sudo chown "$(id -u):$(id -g)" "WebDV-$ref.html"
+```
+
+Send only `WebDV-0123456789abcdef.html` by ordinary Internet email. Confirm the
+full SHA-256 separately before the operator opens it locally, preferably on a
+desktop. The operator scans the QR code with a TOTP app such as Google or
+Microsoft Authenticator and emails back only the encrypted `.webdv` file.
+Never send either file over HAMNET or radio. Never request passwords, QR codes
+or authenticator codes.
+
+### Import the encrypted reply within 24 hours
+
+Save the reply in the same private folder. Ask the operator to read the
+32-character fingerprint from their offline page through a separate trusted
+channel. Never take it from the email or attachment. In the same WSL terminal run
+
+```bash
+read -r -p "Verified fingerprint: " fingerprint
+sudo bash "$tool" import "$ref" "$ref.webdv" "$fingerprint"
+```
+
+After a successful import, ask the operator to refresh the approved browser,
+select automatic login and enter a fresh code. Remove unneeded copies of both
+files. See the [enrollment guide](enrollment/README.md) for setup and revocation.
+
 ## How it works
 
 ```mermaid
