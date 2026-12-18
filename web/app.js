@@ -308,11 +308,21 @@ softKeys.onblur = () => {
   flushTyping(current);
 };
 
+function onboardingQuery() {
+  const panel = $("#setup-options");
+  if (!panel || panel.hidden) return "";
+  const license = $("#licensed"), privacy = $("#private-diag");
+  const choice = license.checked ? (privacy.checked ? "both" : "licensed") :
+    (privacy.checked ? "private" : "");
+  license.checked = privacy.checked = false;
+  return choice ? "?setup=" + choice : "";
+}
+
 function startSignal(s) {
   const ws = (s.ws = new WebSocket(
     (location.protocol === "https:" ? "wss://" : "ws://") +
       location.host +
-      (s.useProfile ? "/profile-session" : "/session"),
+      (s.useProfile ? "/profile-session" : "/session") + onboardingQuery(),
   ));
   ws.onclose = () =>
     stop(s, "Connection lost. Check the station and try again.");

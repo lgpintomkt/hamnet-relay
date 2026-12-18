@@ -51,37 +51,57 @@ async def screen_png():
     return data
 
 
-def next_step(xml):
-    # Act only on exact, English QSO One onboarding choices, never on a credential field.
-    start = xml.find("<hierarchy")
-    end = xml.rfind("</hierarchy>")
+def next_step(xml, licensed=False, private=False):
+    """Match one observed QSO One screen. Never interact with a form."""
+    start, end = xml.find("<hierarchy"), xml.rfind("</hierarchy>")
     if start < 0 or end < start:
         return None
-    root = ET.fromstring(xml[start : end + 12])
-    choices = {}
+    root = ET.fromstring(xml[start:end + 12])
+    titles, buttons, switches = set(), {}, []
     for node in root.iter("node"):
-        if node.get("package") != PKG or node.get("enabled") != "true":
-            continue
-        if node.get("password") == "true" or node.get("class", "").endswith("EditText"):
+        kind = node.get("class", "").split(".")[-1]
+        if kind == "EditText" or node.get("password") == "true" or node.get("editable") == "true":
             return None
-        name = (node.get("text") or node.get("content-desc") or "").strip().lower()
-        if name not in ("later", "get started", "sign in", "log in", "login"):
+        if node.get("package") != PKG:
+            if node.get("clickable") == "true":
+                return None
             continue
-        if not (
-            node.get("clickable") == "true" or node.get("class", "").endswith("Button")
-        ):
-            continue
-        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
-        if bounds:
-            x, y, r, b = map(int, bounds.groups())
-            if r > x and b > y:
-                choices[name] = ((x + r) // 2, (y + b) // 2)
-    for name in ("later", "get started", "sign in", "log in", "login"):
-        if name in choices:
-            return name, choices[name]
+        label = (node.get("text") or node.get("content-desc") or "").strip()
+        if kind == "Button":
+            if label in buttons:
+                return None
+            buttons[label] = node
+        elif kind == "Switch":
+            switches.append(node)
+        elif kind == "View" and label:
+            titles.add(label)
+    name = None
+    if "Update available" in titles and buttons.keys() == {"Later", "Open download page"}:
+        name = "Later"
+    elif {"QSO One", "Amateur radio, reimagined."} <= titles and buttons.keys() == {"Get Started"}:
+        name = "Get Started"
+    elif (licensed and "Are you a licensed amateur radio operator?" in titles
+          and buttons.keys() == {"Yes, I'm licensed", "No, not yet"}):
+        name = "Yes, I'm licensed"
+    elif (private and {"Diagnostics", "Include my callsign and account"} <= titles
+          and buttons.keys() == {"Privacy policy", "Continue"} and len(switches) == 1):
+        switch = switches[0]
+        if switch.get("checkable") != "true" or switch.get("checked") not in {"true", "false"}:
+            return None
+        name = "Exclude callsign" if switch.get("checked") == "true" else "Continue"
+    if not name or (switches and name not in ("Exclude callsign", "Continue")):
+        return None
+    target = switches[0] if name == "Exclude callsign" else buttons[name]
+    if target.get("enabled") != "true" or target.get("clickable") != "true":
+        return None
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", target.get("bounds", ""))
+    if bounds:
+        x, y, r, b = map(int, bounds.groups())
+        if r > x and b > y:
+            return name.lower(), ((x + r) // 2, (y + b) // 2)
 
 
-async def prepare(notify):
+async def prepare(notify, *, licensed=False, private=False):
     await notify("Checking Android")
     try:
         for _ in range(10):
@@ -103,9 +123,12 @@ async def prepare(notify):
     if os.getenv("RELAY_DIALOG_PROBE") == "1":
         return  # Leave onboarding to the operator during a diagnostic session.
     await notify("Preparing your screen")
+    deadline = a.get_running_loop().time() + 26
     seen = set()
-    for _ in range(3):
+    for _ in range(6):
         try:
+            if a.get_running_loop().time() >= deadline:
+                break
             await a.sleep(0.6)
             xml = await shell(
                 """umask 077
@@ -114,13 +137,14 @@ trap 'rm -f "$f"' EXIT
 uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
                 6,
             )
-            step = next_step(xml)
+            step = next_step(xml, licensed, private)
             if not step or step[0] in seen:
                 break
             name, (x, y) = step
             seen.add(name)
-            if PKG not in await shell("dumpsys window | grep mCurrentFocus"):
+            focus = await shell("dumpsys window | grep mCurrentFocus", 3)
+            if not re.search(r"\s" + re.escape(PKG) + "/", focus):
                 break
-            await shell(f"input tap {x} {y}")
-        except (ET.ParseError, TimeoutError, OSError, Problem):
+            await shell(f"input tap {x} {y}", 3)
+        except (ET.ParseError, TimeoutError, OSError, Problem, a.IncompleteReadError):
             break

@@ -79,6 +79,13 @@ window.stationAccess = function (connect) {
     get("station-name").textContent = [station.name, station.location, station.municipality, station.country].filter(Boolean).join(" · ");
     get("call-label").hidden = !fresh;
     main.hidden = pending;
+    const setup = get("setup-options");
+    if (setup) {
+      setup.hidden = status !== "approved";
+      if (setup.hidden || previous !== "approved") {
+        get("licensed").checked = get("private-diag").checked = false;
+      }
+    }
     const mic = get("join-mic");
     if (mic) mic.hidden = status !== "approved" || !window.canShareMic?.();
     main.firstChild.textContent = fresh ? "Request access " : "Connect ";
