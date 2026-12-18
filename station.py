@@ -270,7 +270,14 @@ voice = None
 AUTO_AUDIO = os.getenv("RELAY_AUTO_AUDIO") == "1"
 DISPLAY = os.getenv("RELAY_DISPLAY", "png")
 # Width, JPEG quality, max active FPS, target image payload bytes/second.
-PROFILES = {"economy": (360, 0.62, 4, 48000), "balanced": (540, 0.76, 10, 100000)}
+PROFILES = {
+    "economy": (360, 0.62, 4, 48000),
+    "balanced": (540, 0.76, 10, 100000),
+    "fast": (480, 0.65, 15, 200000),
+    "turbo": (480, 0.60, 20, 350000),
+}
+# Idle wait and time spent at active speed following an input, in seconds.
+DISPLAY_TIMING = {"fast": (0.25, 2.5), "turbo": (0.15, 3.0)}
 audio_phase = "waiting"
 audio_levels = {}
 last_beat = 0.0
@@ -544,6 +551,7 @@ async def screen_commands(ws, touch):
 
     current = voice
     profile = PROFILES.get(DISPLAY)
+    idle_wait, active_time = DISPLAY_TIMING.get(DISPLAY, (0.45, 1.5))
     activity = a.Event()
     active_until = 0
 
@@ -559,7 +567,7 @@ async def screen_commands(ws, touch):
                 # A new command wakes idle polling without bypassing the RF budget.
                 activity.clear()
                 try:
-                    await a.wait_for(activity.wait(), 0.45)
+                    await a.wait_for(activity.wait(), idle_wait)
                 except TimeoutError:
                     pass
             start = clock.time()
@@ -625,7 +633,7 @@ async def screen_commands(ws, touch):
             else:
                 raise Problem("Unsupported display command. Reload the page.")
             if kind in ("pointer", "keyboard", "back"):
-                active_until = clock.time() + 1.5
+                active_until = clock.time() + active_time
                 activity.set()
 
     await race(commands(), frames())

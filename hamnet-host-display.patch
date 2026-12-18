@@ -1,0 +1,679 @@
+From 5f18481af5f81e88a4bec1a86008a29d65bc4914 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Wed, 16 Dec 2026 21:49:02 +0000
+Subject: [PATCH 1/2] feat(hamnet): accept an assigned HamCloud hostname
+ alongside the station IP
+
+---
+ deploy/hamnet.yaml |  1 +
+ station.py         | 18 ++++++++++++++++--
+ test_station.py    | 17 +++++++++++++++++
+ wsl.sh             |  7 ++++++-
+ 4 files changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/deploy/hamnet.yaml b/deploy/hamnet.yaml
+index bc921c5..715e42d 100644
+--- a/deploy/hamnet.yaml
++++ b/deploy/hamnet.yaml
+@@ -1,6 +1,7 @@
+ services:
+   backend:
+     environment:
++      HAMNET_HOST: "${HAMNET_HOST:-}"
+       HAMNET_ORIGIN: "${HAMNET_ORIGIN:?Set the HAMNET HTTP origin}"
+   browser:
+     ports:
+diff --git a/station.py b/station.py
+index 277ecd7..c0cac96 100644
+--- a/station.py
++++ b/station.py
+@@ -29,6 +29,20 @@ if HAMNET:
+     if (not re.fullmatch(r"http://[0-9.]+", HAMNET)
+             or ipaddress.ip_address(HAMNET[7:]) not in ipaddress.ip_network("44.128.0.0/10")):
+         raise SystemExit("HAMNET_ORIGIN must be an HTTP HAMNET IPv4 origin on port 80")
++HAMNET_HOST = os.getenv("HAMNET_HOST", "").lower()
++if HAMNET_HOST and (not HAMNET or not re.fullmatch(
++    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.wg\.hamnet\.cloud", HAMNET_HOST
++)):
++    raise SystemExit("Expected a single assigned hostname under wg.hamnet.cloud")
++
++
++def tunnel_origins():
++    origins = {HAMNET} if HAMNET else set()
++    if HAMNET and HAMNET_HOST:
++        origins.add("http://" + HAMNET_HOST)
++    return origins
++
++
+ APPROVALS = Path("/run/relay/owned")
+ GUEST_SOCKET = Path("/run/hamnet-relay/guest.sock")
+ APPROVAL_SECONDS = 120
+@@ -320,7 +334,7 @@ async def remote_session(ws):
+ async def station(request):
+     origin = request.headers.get("Origin", "")
+     remote = via_tunnel(request)
+-    allowed = {HAMNET} if remote else ORIGINS
++    allowed = tunnel_origins() if remote else ORIGINS
+     if origin not in allowed or origin.split("://")[-1] != request.host:
+         raise web.HTTPForbidden()
+     ws = web.WebSocketResponse(heartbeat=50, max_msg_size=131072, compress=False)
+@@ -361,7 +375,7 @@ async def station(request):
+ @web.middleware
+ async def protect(req, handler):
+     if via_tunnel(req):
+-        if not HAMNET or req.host != HAMNET[7:]:
++        if "http://" + req.host not in tunnel_origins():
+             raise web.HTTPForbidden()
+     elif req.host not in {o.split("://")[-1] for o in ORIGINS}:
+         raise web.HTTPForbidden()
+diff --git a/test_station.py b/test_station.py
+index ced7f1e..e9b4d41 100644
+--- a/test_station.py
++++ b/test_station.py
+@@ -286,3 +286,20 @@ class TestTunnel(AioHTTPTestCase):
+                 self.assertIn("expired", (await ws.receive_json())["error"])
+             self.assertFalse(list(station.APPROVALS.iterdir()))
+             start.assert_not_awaited()
++
++    async def test_exact_hostname_and_matching_origin(self):
++        host = "cr7cke-2.wg.hamnet.cloud"
++        headers = dict(self.headers, Host=host)
++        with patch.object(station, "HAMNET_HOST", host):
++            for name in (self.host, host):
++                response = await self.client.get("/health", headers=dict(headers, Host=name))
++                self.assertTrue((await response.json())["approval_required"])
++            for name in ("other.wg.hamnet.cloud", host + ".example"):
++                r = await self.client.get("/", headers=dict(headers, Host=name))
++                self.assertEqual(r.status, 403)
++            with self.assertRaises(WSServerHandshakeError):
++                await self.client.ws_connect("/session", headers=headers, origin=self.origin)
++            async with self.client.ws_connect(
++                "/session", headers=headers, origin="http://" + host
++            ) as ws:
++                self.assertIn("approval", await ws.receive_json())
+diff --git a/wsl.sh b/wsl.sh
+index 20a2794..484c915 100644
+--- a/wsl.sh
++++ b/wsl.sh
+@@ -11,6 +11,11 @@ if [[ ${1:-} == hamnet ]]; then
+     python3 -c 'import ipaddress as ip, sys
+ if ip.ip_address(sys.argv[1]) not in ip.ip_network("44.128.0.0/10"):
+     sys.exit("Expected a HAMNET address in 44.128.0.0/10")' "$ip"
++    export HAMNET_HOST="${3:-}"
++    if [[ -n $HAMNET_HOST && ! $HAMNET_HOST =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.wg\.hamnet\.cloud$ ]]; then
++        echo "Supply only the assigned hostname, e.g. cr7cke-2.wg.hamnet.cloud" >&2
++        exit 1
++    fi
+     export HAMNET_ORIGIN="http://$ip"
+     export COMPOSE_FILE="$COMPOSE_FILE:deploy/hamnet.yaml"
+     set -- start
+@@ -38,5 +43,5 @@ case "${1:-}" in
+     python3 guest_manager.py --cleanup
+     docker compose down
+     ;;
+-  *) echo "Use sudo bash wsl.sh build, start, hamnet IP, approve CODE or stop" >&2; exit 2 ;;
++  *) echo "Use sudo bash wsl.sh build, start, hamnet IP [hostname], approve CODE or stop" >&2; exit 2 ;;
+ esac
+-- 
+2.56.1
+
+
+From d611a67f1c9ef6c39fed208794cdfbf86f3e6fe3 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Wed, 16 Dec 2026 21:50:57 +0000
+Subject: [PATCH 2/2] fix(hamnet): deliver Android screen updates and taps over
+ the approved WebSocket
+
+---
+ android.py          | 24 +++++++++++---
+ docs/hamnet-http.md | 29 +++++++++++++++--
+ station.py          | 47 +++++++++++++++++++++++++--
+ test_client.cjs     | 37 +++++++++++++++++++--
+ test_station.py     | 38 +++++++++++++++++++++-
+ test_wire.py        | 26 +++++++++++++++
+ web/app.js          | 79 +++++++++++++++++++++++++++++++++++++++++----
+ web/index.html      |  4 +--
+ web/style.css       |  8 ++---
+ web/sw.js           |  2 +-
+ 10 files changed, 265 insertions(+), 29 deletions(-)
+
+diff --git a/android.py b/android.py
+index 431da4f..92fa053 100644
+--- a/android.py
++++ b/android.py
+@@ -13,11 +13,11 @@ PKG = "com.qsoone.qso_one"
+ SERIAL = "127.0.0.1:6520"
+ 
+ 
+-async def shell(cmd, seconds=12):
++async def _adb(service, seconds):
+     async with a.timeout(seconds):
+         reader, writer = await a.open_connection("127.0.0.1", 5037)
+         try:
+-            for request in (f"host:transport:{SERIAL}", "shell:" + cmd):
++            for request in (f"host:transport:{SERIAL}", service):
+                 b = request.encode()
+                 writer.write(f"{len(b):04x}".encode() + b)
+                 await writer.drain()
+@@ -25,12 +25,28 @@ async def shell(cmd, seconds=12):
+                     raise Problem(
+                         "ADB cannot reach Android. Check adb devices inside relay-android."
+                     )
+-            data = await reader.read()
+-            return data.decode("utf8", "replace").strip()
++            data = bytearray()
++            while chunk := await reader.read(65536):
++                data.extend(chunk)
++                if len(data) > 8 * 1024 * 1024:
++                    raise Problem("Android response exceeded the size limit.")
++            return bytes(data)
+         finally:
+             writer.close()
+ 
+ 
++async def shell(cmd, seconds=12):
++    return (await _adb("shell:" + cmd, seconds)).decode("utf8", "replace").strip()
++
++
++async def screen_png():
++    # ADB exec-out returns binary data without terminal newline conversion.
++    data = await _adb("exec:screencap -p", 12)
++    if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB`\x82"):
++        raise Problem("Could not capture the Android display. Check ADB screencap.")
++    return data
++
++
+ def next_step(xml):
+     # Act only on exact, English QSO One onboarding choices, never on a credential field.
+     start = xml.find("<hierarchy")
+diff --git a/docs/hamnet-http.md b/docs/hamnet-http.md
+index 31ff740..df0eb29 100644
+--- a/docs/hamnet-http.md
++++ b/docs/hamnet-http.md
+@@ -2,7 +2,30 @@
+ 
+ This optional WSL profile serves the Relay page, health check and WebSocket signaling over HTTP port 80. The station owner approves each remote session locally. Keep the telephone bridge separate. Localhost and existing HTTPS deployments retain their behavior.
+ 
+-**Use a controlled test station.** HTTP exposes the page and signaling to observation or modification. A local approval limits who can start a guest but cannot authenticate the connection against interception. Do not enter credentials or use personal accounts. Approval gives control of the entire disposable Android guest if a media route is available. The port 80 tunnel alone cannot carry Cuttlefish's direct WebRTC connection. WebRTC uses encrypted media and the microphone is unavailable on remote HTTP. If encrypted media is prohibited on your path, limit testing to the page, health check and approval prompt. Cancel without approving.
++**Owner security notice.** HTTP exposes the page, screen contents, taps and signaling to observation or modification. Approval cannot protect the connection from interception. Explain this to operators before authorizing a test. Use a disposable guest with no credentials or personal data. Do not sign in with a real account or leave the station open unattended.
++
++## Using an assigned address
++
++In Ubuntu WSL stop the previous WebDV WireProxy and guest manager with Ctrl+C in their respective terminals. Run `sudo bash wsl.sh stop` in the old checkout. Leave the HOIP bridge running. In the new checkout, start the station with the address and exact assigned hostname. Omit the hostname for IP-only operation.
++
++```bash
++sudo bash wsl.sh hamnet 44.148.209.191 cr7cke-2.wg.hamnet.cloud
++```
++
++In a second terminal test the listener directly, bypassing DNS. Then restart the dedicated WireProxy with the existing configuration.
++
++```bash
++curl --noproxy '*' -fsS -H 'Host: cr7cke-2.wg.hamnet.cloud' http://127.0.0.1:18080/health
++wireproxy -n -c ~/webdv.conf && wireproxy -c ~/webdv.conf -i 127.0.0.1:9080
++```
++
++In Firefox on another HAMNET connection, compare [hostname health](http://cr7cke-2.wg.hamnet.cloud/health) with [IP health](http://44.148.209.191/health). Both should return JSON with approval_required true. If just the name fails to resolve, check that the client or its proxy uses a resolver that knows this HAMNET name and that the browser proxy rules include both destinations. If you see 403, verify the Host and the exact hostname passed at startup. The launcher does not register DNS or modify WireGuard.
++
++## Display and controls
++
++After approval, the HAMNET profile sends an Android screen image over the existing WebSocket, then updates at most once per second. It skips unchanged images, keeps only a digest for comparison, and writes no screenshots to disk. RF bandwidth depends on display size and activity. Test with taps, the Android on-screen keyboard and Back. Disconnect to release the guest. The HTTP profile does not relay audio, microphone, PTT, swipe gestures or full-motion video. Localhost and HTTPS retain WebRTC. If a browser blocks local playback, choose **Start video**.
++
++The approval code must be verified independently. In a third Ubuntu terminal in the new checkout use `sudo bash wsl.sh approve 0123456789` with the actual code within two minutes.
+ 
+ ## Switch from the probe
+ 
+@@ -35,13 +58,13 @@ wireproxy -n -c ~/webdv.conf && wireproxy -c ~/webdv.conf -i 127.0.0.1:9080
+ ```
+ 
+ 5. From a different HAMNET client, open http://44.148.209.191/health and then http://44.148.209.191/ over HTTP. The health endpoint reports the backend, busy flag and presence of the guest socket. Socket presence alone cannot prove the manager or media path is working. Opening the page does not boot a guest. Select **Request session**. A ten-digit number confirms the WebSocket round trip. Cancel to finish a signaling-only test.
+-6. Only for a trusted test where WebRTC is permitted, verify the number independently with the operator and run the following in a third WSL terminal in the new checkout within two minutes. Replace 0123456789 with the actual code, keeping leading zeros.
++6. For a supervised test, verify the number independently with the operator and run the following in a third WSL terminal in the new checkout within two minutes. Replace 0123456789 with the actual code, keeping leading zeros.
+ 
+ ```bash
+ sudo bash wsl.sh approve 0123456789
+ ```
+ 
+-A new Android guest should start. If video cannot connect, cancel the request. The browser needs a route to the guest's WebRTC candidates. Do not open ADB, Cuttlefish management ports or the regular localhost port 9443 to HAMNET. Do not change the Internet connection used by QSO One.
++A new Android guest should start. The screen should appear after QSO One starts. If capture fails, check the guest manager terminal and ADB. Do not open ADB, Cuttlefish management ports or the regular localhost port 9443 to HAMNET. Do not change the Internet connection used by QSO One.
+ 
+ ## Stop or roll back
+ 
+diff --git a/station.py b/station.py
+index c0cac96..a170c5a 100644
+--- a/station.py
++++ b/station.py
+@@ -1,6 +1,7 @@
+ """One backend per dedicated Cuttlefish device. Only normalized signaling crosses the API."""
+ 
+ import asyncio as a
++import hashlib
+ import ipaddress
+ import logging
+ import os
+@@ -242,7 +243,46 @@ async def signal_loop(ws):
+             await touch.release()
+ 
+ 
+-async def fresh_session(ws):
++async def screen_loop(ws):
++    """Use only the approved WebSocket for remote display and fixed tap commands."""
++    async def notify(text):
++        await ws.send_json({"stage": text})
++
++    await a.wait_for(android.prepare(notify), 60)
++    await notify("Loading Android display")
++    await ws.send_json({"display": "png"})
++    touch = GuestTouch()
++    previous = None
++    clock = a.get_running_loop()
++    earliest = 0
++    while True:
++        message = await ws.receive(timeout=45)
++        if message.type != WSMsgType.TEXT:
++            return
++        data = message.json()
++        kind = data.get("type")
++        if kind == "stop":
++            return
++        if kind == "frame":
++            # Never queue a stream of screenshots for a slow RF client.
++            await a.sleep(max(0, earliest - clock.time()))
++            earliest = clock.time() + 1
++            frame = await android.screen_png()
++            digest = hashlib.sha256(frame).digest()
++            if digest == previous:
++                await ws.send_json({"unchanged": True})
++            else:
++                await ws.send_bytes(frame)
++                previous = digest
++        elif kind == "pointer" and data.get("action") == "tap":
++            await ws.send_json({"pointerOK": await touch.perform(data)})
++        elif kind == "back":
++            await android.shell("input keyevent KEYCODE_BACK")
++        else:
++            raise Problem("Unsupported display command. Reload the page.")
++
++
++async def fresh_session(ws, *, remote=False):
+     await ws.send_json({"stage": "Starting a fresh Android device"})
+     try:
+         reader, writer = await a.open_unix_connection(str(GUEST_SOCKET))
+@@ -270,7 +310,8 @@ async def fresh_session(ws):
+             startup.cancel()
+             await a.gather(browser, startup, return_exceptions=True)
+         if browser.cancelled() and startup.result():
+-            await race(signal_loop(ws), monitor())
++            display = screen_loop if remote else signal_loop
++            await race(display(ws), monitor())
+     finally:
+         writer.close()
+         await writer.wait_closed()
+@@ -328,7 +369,7 @@ async def remote_session(ws):
+     if busy.locked():
+         raise Problem("Station in use. Try again later.")
+     async with busy:
+-        await fresh_session(ws)
++        await fresh_session(ws, remote=True)
+ 
+ 
+ async def station(request):
+diff --git a/test_client.cjs b/test_client.cjs
+index 16d1023..3f19a0a 100644
+--- a/test_client.cjs
++++ b/test_client.cjs
+@@ -21,9 +21,12 @@ function client(origin) {
+       sockets.push(this);
+     }
+     close() { this.closed = true; }
+-    send() {}
++    sent = [];
++    readyState = 1;
++    send(data) { this.sent.push(JSON.parse(data)); }
+   }
+   vm.runInNewContext(fs.readFileSync("web/app.js", "utf8"), {
++    createImageBitmap: async () => ({width: 360, height: 720, close() {}}),
+     location: new URL(origin), navigator: {}, WebSocket,
+     document: { querySelector: element, querySelectorAll: () => [], body: element("body") },
+     window: { addEventListener() {} }, setInterval() {}, setTimeout() {}, clearTimeout() {},
+@@ -37,7 +40,7 @@ test("HTTP visitors initiate a request and see approval before boot", async () =
+   const tick = () => new Promise(resolve => setImmediate(resolve));
+   await tick();
+   assert.equal(sockets.length, 0);
+-  assert.match(element("#badge").textContent, /HTTP online/);
++  assert.match(element("#badge").textContent, /Online/);
+   assert.equal(element("#talk").hidden, true);
+   element("#connect").onclick();
+   const ws = sockets[0];
+@@ -57,3 +60,33 @@ test("localhost and HTTPS retain automatic connection", () => {
+   assert.equal(client("http://localhost:9443").sockets[0].url, "ws://localhost:9443/session");
+   assert.equal(client("https://relay.example.org").sockets[0].url, "wss://relay.example.org/session");
+ });
++
++test("named station renders frames and maps taps inside the display", async () => {
++  const { element, sockets } = client("http://cr7cke-2.wg.hamnet.cloud");
++  const tick = () => new Promise(resolve => setImmediate(resolve));
++  element("#connect").onclick();
++  const ws = sockets[0];
++  assert.equal(ws.url, "ws://cr7cke-2.wg.hamnet.cloud/session");
++  const canvas = element("#frames");
++  let draws = 0;
++  canvas.getContext = () => ({ drawImage() { draws++; } });
++  canvas.getBoundingClientRect = () => ({left: 0, top: 0, width: 800, height: 720});
++  ws.onmessage({data: '{"display":"png"}'});
++  await tick();
++  assert.deepEqual(ws.sent, [{type: "frame"}]);
++  ws.onmessage({data: {}});
++  await tick();
++  assert.equal(draws, 1);
++  assert.equal(canvas.hidden, false);
++  assert.equal(element("#live").hidden, false);
++  assert.equal(ws.sent.length, 2);
++  canvas.onclick({clientX: 10, clientY: 10});
++  assert.equal(ws.sent.length, 2);
++  canvas.onclick({clientX: 400, clientY: 360});
++  assert.deepEqual(ws.sent[2], {type:"pointer", action:"tap", u:32768, v:32768});
++  ws.onmessage({data:'{"unchanged":true}'});
++  await tick();
++  assert.deepEqual(ws.sent[3], {type:"frame"});
++  element("#end").onclick();
++  assert.equal(canvas.width, 0);
++});
+diff --git a/test_station.py b/test_station.py
+index e9b4d41..b554a67 100644
+--- a/test_station.py
++++ b/test_station.py
+@@ -250,7 +250,8 @@ class TestTunnel(AioHTTPTestCase):
+             start.assert_not_awaited()
+ 
+     async def test_approval_is_single_use(self):
+-        async def mock_guest(ws):
++        async def mock_guest(ws, *, remote):
++            self.assertTrue(remote)
+             await ws.send_json({"ready": True})
+             await ws.receive()
+ 
+@@ -303,3 +304,38 @@ class TestTunnel(AioHTTPTestCase):
+                 "/session", headers=headers, origin="http://" + host
+             ) as ws:
+                 self.assertIn("approval", await ws.receive_json())
++
++    async def test_remote_display_uses_only_approved_socket(self):
++        reader = asyncio.StreamReader()
++        writer = MagicMock(spec=asyncio.StreamWriter)
++        reader.feed_data(b"READY\n")
++        frame = (station.ROOT / "192.png").read_bytes()
++        with (
++            patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)),
++            patch.object(android, "prepare"),
++            patch.object(android, "screen_png", return_value=frame) as capture,
++            patch.object(station, "signal_loop") as webrtc,
++            patch.object(station.GuestTouch, "perform", return_value=True) as tap,
++            patch.object(station, "HAMNET_HOST", "cr7cke-2.wg.hamnet.cloud"),
++        ):
++            host = station.HAMNET_HOST
++            async with self.client.ws_connect(
++                "/session", headers=dict(self.headers, Host=host), origin="http://" + host
++            ) as ws:
++                code = (await ws.receive_json())["approval"]
++                capture.assert_not_awaited()
++                station.approve(code)
++                self.assertIn("fresh", (await ws.receive_json())["stage"])
++                self.assertIn("display", (await ws.receive_json())["stage"])
++                self.assertEqual((await ws.receive_json())["display"], "png")
++                await ws.send_json({"type": "frame"})
++                self.assertEqual(await ws.receive_bytes(), frame)
++                await ws.send_json({"type": "pointer", "action": "tap", "u": 3, "v": 4})
++                self.assertTrue((await ws.receive_json())["pointerOK"])
++                tap.assert_awaited_once()
++                await ws.send_json({"type": "frame"})
++                self.assertTrue((await ws.receive_json())["unchanged"])
++                await ws.send_json({"type": "stop"})
++                await ws.receive()
++            writer.close.assert_called_once()
++            webrtc.assert_not_awaited()
+diff --git a/test_wire.py b/test_wire.py
+index 6ce9b8a..f9e3b53 100644
+--- a/test_wire.py
++++ b/test_wire.py
+@@ -43,3 +43,29 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
+                 calls[5],
+                 "shell:input dpad keyevent KEYCODE_DPAD_DOWN && echo RELAY_INPUT_OK",
+             )
++
++    async def test_binary_screencap(self):
++        image = (station.ROOT / "192.png").read_bytes()
++        calls = []
++
++        async def adb(r, w):
++            for _ in range(2):
++                size = int(await r.readexactly(4), 16)
++                calls.append((await r.readexactly(size)).decode())
++                w.write(b"OKAY")
++            w.write(image)
++            await w.drain()
++            w.close()
++
++        server = await asyncio.start_server(adb, "127.0.0.1", 0)
++        dial = asyncio.open_connection
++        async with server:
++            with patch.object(asyncio, "open_connection",
++                              new=lambda h, p: dial(h, server.sockets[0].getsockname()[1])):
++                self.assertEqual(await station.android.screen_png(), image)
++        self.assertEqual(calls, ["host:transport:127.0.0.1:6520", "exec:screencap -p"])
++
++    async def test_truncated_frame(self):
++        with patch.object(station.android, "_adb", return_value=b"not a PNG"):
++            with self.assertRaises(station.Problem):
++                await station.android.screen_png()
+diff --git a/web/app.js b/web/app.js
+index 36f8a7f..adb712a 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -1,6 +1,7 @@
+ "use strict";
+ const $ = (s) => document.querySelector(s),
+   video = $("video"),
++  frames = $("#frames"),
+   audio = $("audio");
+ const tunnel = location.protocol === "http:" &&
+   !["localhost", "127.0.0.1"].includes(location.hostname);
+@@ -66,6 +67,9 @@ function mute(s) {
+ function stop(s, msg = "") {
+   if (!s || !valid(s)) return;
+   current = null;
++  frames.hidden = true;
++  frames.width = 0;
++  $("#play").hidden = true;
+   $("#approval").hidden = true;
+   clearTimeout(s.timeout);
+   clearTimeout(s.lost);
+@@ -110,6 +114,40 @@ $("#sound").onclick = async () => {
+ audio.onplay = audio.onpause = soundState;
+ $("#volume").oninput = () => (audio.volume = Number($("#volume").value));
+ $("#volume").oninput();
++async function drawScreen(s, blob) {
++  const bitmap = await createImageBitmap(blob);
++  try {
++    if (!valid(s)) return;
++    if (frames.width !== bitmap.width || frames.height !== bitmap.height) {
++      frames.width = bitmap.width;
++      frames.height = bitmap.height;
++    }
++    frames.getContext("2d").drawImage(bitmap, 0, 0);
++    if (!s.active) {
++      clearTimeout(s.timeout);
++      s.active = true;
++      video.hidden = true;
++      frames.hidden = false;
++      document.body.classList.add("connected");
++      $("#live").hidden = false;
++    }
++    send(s, { type: "frame" });
++  } finally {
++    bitmap.close();
++  }
++}
++
++frames.onclick = (event) => {
++  const s = current;
++  if (!s?.frames || !s.active) return;
++  const r = frames.getBoundingClientRect();
++  const scale = Math.min(r.width / frames.width, r.height / frames.height);
++  const x = (event.clientX - r.left - r.width / 2) / (scale * frames.width) + 0.5;
++  const y = (event.clientY - r.top - r.height / 2) / (scale * frames.height) + 0.5;
++  if (x >= 0 && x < 1 && y >= 0 && y < 1)
++    send(s, { type: "pointer", action: "tap", u: Math.floor(x * 65536), v: Math.floor(y * 65536) });
++};
++
+ function startSignal(s) {
+   const ws = (s.ws = new WebSocket(
+     (location.protocol === "https:" ? "wss://" : "ws://") +
+@@ -123,7 +161,17 @@ function startSignal(s) {
+     queue = queue
+       .then(async () => {
+         if (!valid(s)) return;
++        if (s.frames && typeof e.data !== "string") {
++          await drawScreen(s, e.data);
++          return;
++        }
+         const m = JSON.parse(e.data);
++        if (m.display === "png" && tunnel) {
++          s.frames = true;
++          send(s, { type: "frame" });
++        }
++        if (m.unchanged && s.frames) send(s, { type: "frame" });
++        if (m.pointerOK === false) notice("Tap failed. Try again.");
+         if (m.error) throw Error(m.error);
+         if (m.approval) {
+           $("#code").textContent = m.approval;
+@@ -170,6 +218,23 @@ $("#full").onclick = async () => {
+     notice("Full screen is unavailable in this browser.");
+   }
+ };
++async function playVideo(s) {
++  const stream = video.srcObject;
++  try {
++    await video.play();
++  } catch (error) {
++    if (!valid(s) || stream !== video.srcObject || s.playing) return;
++    if (error.name === "NotAllowedError" || error.name === "AbortError") {
++      $("#play").hidden = false;
++      progress(s, "Select Start video to continue", 85);
++    } else {
++      stop(s, "Video playback failed (" + error.name + ").");
++    }
++  }
++}
++$("#play").onclick = () => {
++  if (current?.video) playVideo(current);
++};
+ function peer(s) {
+   const pc = (s.pc = new RTCPeerConnection({ iceServers: [] }));
+   progress(s, "Connecting audio and video", 75);
+@@ -206,20 +271,19 @@ function peer(s) {
+       audio.muted = false;
+       audio.play().catch(soundState);
+     } else if (!s.video || streams[0]?.id === "display_0") {
++      if (s.video === track) return;
++      s.playing = false;
+       s.video = track;
+       s.label = streams[0]?.id?.startsWith("display_")
+         ? streams[0].id
+         : "display_0";
+       video.onplaying = () => {
++        $("#play").hidden = true;
+         s.playing = true;
+         reveal(s);
+       };
+       video.srcObject = new MediaStream([track]);
+-      video
+-        .play()
+-        .catch(() =>
+-          stop(s, "Video playback failed. Check browser permissions."),
+-        );
++      playVideo(s);
+     }
+   };
+   send(s, { type: "request-offer", ice_servers: [] });
+@@ -392,7 +456,8 @@ if (tunnel) {
+   $("#talk").hidden = true;
+   $("#intro").textContent = "The station owner must approve each session.";
+   $("#connect").firstChild.textContent = "Request session ";
+-  $("#warning").hidden = false;
++  $("#sound").hidden = true;
++  $("#volume").hidden = true;
+   $("#badge").textContent = "WebDV · Checking station";
+   fetch("/health", { cache: "no-store" })
+     .then((response) => response.json())
+@@ -400,7 +465,7 @@ if (tunnel) {
+       if (!state.approval_required) throw Error();
+       $("#badge").textContent = state.busy
+         ? "WebDV · Station busy"
+-        : state.guest_socket ? "WebDV · HTTP online" : "WebDV · Check guest manager";
++        : state.guest_socket ? "WebDV · Online" : "WebDV · Unavailable";
+     })
+     .catch(() => { $("#badge").textContent = "WebDV · Health check failed"; });
+ } else {
+diff --git a/web/index.html b/web/index.html
+index 4f726d2..09a178a 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -136,10 +136,9 @@
+           <strong id="code" aria-live="polite"></strong>
+           <p>Confirm this code with the station owner within two minutes.</p>
+         </div>
++        <button id="play" hidden>Start video</button>
+         <button id="cancel">Cancel</button>
+       </div>
+-      <p id="warning" hidden>HTTP test only. Do not enter credentials.
+-        Microphone unavailable. Audio and video need a separate WebRTC route.</p>
+       <p role="alert" id="error"></p>
+     </main>
+     <footer><span id="foot">Relay • Station access</span><time></time></footer>
+@@ -152,6 +151,7 @@
+         </button>
+       </div>
+       <div id="screen">
++        <canvas id="frames" aria-label="QSO One Android display" hidden></canvas>
+         <video
+           tabindex="0"
+           aria-label="QSO One Android display"
+diff --git a/web/style.css b/web/style.css
+index 3e556ea..9545fe9 100644
+--- a/web/style.css
++++ b/web/style.css
+@@ -260,7 +260,8 @@ p {
+   justify-content: center;
+   overflow: hidden;
+ }
+-video {
++video,
++#frames {
+   display: block;
+   height: 100%;
+   width: 100%;
+@@ -406,8 +407,3 @@ video {
+   color: var(--mint);
+   margin-bottom: 10px;
+ }
+-#warning {
+-  font-size: 13px;
+-  margin: 18px auto 0;
+-  max-width: 39ch;
+-}
+diff --git a/web/sw.js b/web/sw.js
+index 74074b6..9ad5b98 100644
+--- a/web/sw.js
++++ b/web/sw.js
+@@ -6,7 +6,7 @@ const shell = [
+     "/192.png",
+     "/512.png",
+   ],
+-  version = "relay-static-3";
++  version = "relay-static-4";
+ self.oninstall = (e) =>
+   e.waitUntil(caches.open(version).then((cache) => cache.addAll(shell)));
+ self.onactivate = (e) =>
+-- 
+2.56.1
+

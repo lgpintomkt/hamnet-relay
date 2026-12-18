@@ -1,0 +1,202 @@
+From f1b58ac9788c4210c5d9fd4bfb749ba5829c5eed Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Thu, 17 Dec 2026 03:31:35 +0000
+Subject: [PATCH] =?UTF-8?q?fix(winlink):=20queue=20alerts=20with=20Pat?=
+ =?UTF-8?q?=E2=80=99s=20mailbox=20library=20and=20verify=20the=20outbox=20?=
+ =?UTF-8?q?offline?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ deploy/mail/.dockerignore |  1 +
+ deploy/mail/Dockerfile    | 12 ++++++++++--
+ deploy/mail/outbox.go     | 39 +++++++++++++++++++++++++++++++++++++++
+ deploy/mail/pat_send.py   | 35 +++++++++++++++--------------------
+ deploy/mail/test_pat.py   | 27 +++++++++++++++++++++++----
+ 5 files changed, 88 insertions(+), 26 deletions(-)
+ create mode 100644 deploy/mail/outbox.go
+
+diff --git a/deploy/mail/.dockerignore b/deploy/mail/.dockerignore
+index affb739..7470b06 100644
+--- a/deploy/mail/.dockerignore
++++ b/deploy/mail/.dockerignore
+@@ -2,3 +2,4 @@
+ !alerts.py
+ !pat_send.py
+ !test_pat.py
++!outbox.go
+diff --git a/deploy/mail/Dockerfile b/deploy/mail/Dockerfile
+index 2590d68..a4b00a9 100644
+--- a/deploy/mail/Dockerfile
++++ b/deploy/mail/Dockerfile
+@@ -1,10 +1,18 @@
+ FROM golang:1.25-bookworm AS build
+ RUN CGO_ENABLED=0 go install github.com/la5nta/pat@v0.17.0
+ 
++# Reuse Pat's exact dependency versions and checksums from the cached module.
++WORKDIR /build
++COPY outbox.go .
++RUN cp /go/pkg/mod/github.com/la5nta/pat@v0.17.0/go.mod /go/pkg/mod/github.com/la5nta/pat@v0.17.0/go.sum . && \
++    CGO_ENABLED=0 go build -mod=readonly -o /go/bin/relay-outbox outbox.go
++
+ FROM python:3.12-slim
+-RUN mkdir -p /var/lib/relay-mail && chown 10001:10001 /var/lib/relay-mail
++RUN groupadd -g 10001 relay && useradd --no-log-init -u 10001 -g relay -M -d /tmp relay && \
++    mkdir -p /var/lib/relay-mail && chown 10001:10001 /var/lib/relay-mail
+ COPY --from=build /go/bin/pat /usr/local/bin/pat
++COPY --from=build /go/bin/relay-outbox /usr/local/bin/relay-outbox
+ COPY alerts.py pat_send.py test_pat.py /
+ USER 10001:10001
+-RUN HOME=/tmp pat version && python3 /test_pat.py
++RUN HOME=/tmp pat version && RELAY_IMAGE_TEST=1 python3 /test_pat.py
+ CMD ["python3", "-u", "/alerts.py", "run"]
+diff --git a/deploy/mail/outbox.go b/deploy/mail/outbox.go
+new file mode 100644
+index 0000000..109b231
+--- /dev/null
++++ b/deploy/mail/outbox.go
+@@ -0,0 +1,39 @@
++// Queue one locally generated alert with the same mailbox library as Pat.
++// Only the unmodified Pat executable opens a Winlink session.
++package main
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"regexp"
++
++	"github.com/la5nta/wl2k-go/fbb"
++	"github.com/la5nta/wl2k-go/mailbox"
++)
++
++func main() {
++	var q struct{ From, To, Subject, Body, MID string }
++	call := regexp.MustCompile("^[A-Z0-9-]{1,15}$")
++	if json.NewDecoder(os.Stdin).Decode(&q) != nil || !call.MatchString(q.From) ||
++		!call.MatchString(q.To) || !regexp.MustCompile("^[A-Z2-7]{12}$").MatchString(q.MID) {
++		os.Exit(2)
++	}
++	msg := fbb.NewMessage(fbb.Private, q.From)
++	msg.Header.Set(fbb.HEADER_MID, q.MID)
++	msg.AddTo(q.To)
++	msg.SetSubject(q.Subject)
++	if msg.SetBody(q.Body) != nil || msg.Validate() != nil {
++		os.Exit(3)
++	}
++	box := mailbox.NewDirHandler(filepath.Join("mail", q.From), true)
++	if box.Prepare() != nil || box.AddOut(msg) != nil {
++		os.Exit(4)
++	}
++	queued, err := box.Outbox()
++	if err != nil || len(queued) != 1 || queued[0].MID() != q.MID ||
++		queued[0].Validate() != nil || len(queued[0].To()) != 1 ||
++		!queued[0].To()[0].EqualString(q.To) {
++		os.Exit(5)
++	}
++}
+diff --git a/deploy/mail/pat_send.py b/deploy/mail/pat_send.py
+index 90e6480..7170441 100644
+--- a/deploy/mail/pat_send.py
++++ b/deploy/mail/pat_send.py
+@@ -18,30 +18,25 @@ class Failure(Exception):
+ 
+ def prepare(root, request, password):
+     call = request["From"]
+-    env = dict(PATH=os.environ["PATH"], HOME=str(root), TMPDIR=str(root))
+-    config = root / "config.json"
+-    config.write_text(json.dumps(dict(mycall=call, secure_login_password=password,
+-                                      version_reporting_disabled=True)))
+-    command = ["pat", "--config", str(config), "--mbox", str(root / "mail")]
+-    result = subprocess.run(command + ["compose", "--subject", request["Subject"], request["To"]],
+-                            input=request["Body"] + "\n", text=True, cwd=root, env=env,
+-                            capture_output=True, timeout=12)
+-    box = root / "mail" / call
+-    files = list((box / "out").glob("*.b2f"))
+-    if result.returncode or len(files) != 1:
+-        raise Failure("Pat compose failed")
+-    # Keep one MID across retries, even when switching post offices.
+-    src = files[0]
+     mid = request["MID"]
+     if not re.fullmatch("[A-Z2-7]{12}", mid):
+         raise Failure("invalid MID")
+-    data, count = re.subn(rb"(?im)^mid:[ \t]*[^\r\n]+", b"Mid: " + mid.encode(),
+-                          src.read_bytes(), count=1)
+-    if count != 1:
+-        raise Failure("missing MID")
+-    src.write_bytes(data)
++    env = dict(PATH=os.environ["PATH"], HOME=str(root), TMPDIR=str(root),
++               XDG_CONFIG_HOME=str(root), XDG_STATE_HOME=str(root), XDG_DATA_HOME=str(root))
++    result = subprocess.run(["relay-outbox"], input=json.dumps(request), text=True,
++                            cwd=root, env=env, capture_output=True, timeout=12)
++    if result.returncode:
++        raise Failure({2: "invalid alert address or MID", 3: "invalid Winlink message",
++                       4: "Pat mailbox write failed", 5: "Pat mailbox verification failed"}
++                      .get(result.returncode, "outbox helper failed"))
++    box = root / "mail" / call
+     filename = mid + ".b2f"
+-    src.rename(src.with_name(filename))
++    if not (box / "out" / filename).is_file():
++        raise Failure("Pat outbox file missing")
++    config = root / "config.json"
++    config.write_text(json.dumps(dict(mycall=call, secure_login_password=password,
++                                      version_reporting_disabled=True)))
++    command = ["pat", "--config", str(config), "--mbox", str(root / "mail")]
+     return command, env, box / "sent" / filename
+ 
+ 
+diff --git a/deploy/mail/test_pat.py b/deploy/mail/test_pat.py
+index 51e34ff..c36db1e 100644
+--- a/deploy/mail/test_pat.py
++++ b/deploy/mail/test_pat.py
+@@ -1,4 +1,5 @@
+-"""Offline checks. Docker also exercises the actual Pat compose command."""
++"""Offline checks. Docker also exercises the Pat mailbox writer and reader."""
++import os
+ import shutil
+ import tempfile
+ import unittest
+@@ -38,7 +39,10 @@ class PatTests(unittest.TestCase):
+             self.assertNotIn("secret", str(kw["env"]))
+             out = kw["cwd"] / "mail/CR7CKE/out"
+             out.mkdir(parents=True)
+-            (out / "old.b2f").write_bytes(b"Mid: old\r\n\r\nMid: body")
++            self.assertEqual(args, ["relay-outbox"])
++            self.assertNotIn("secret", kw["input"])
++            self.assertFalse((kw["cwd"] / "config.json").exists())
++            (out / "ABCDEF234567.b2f").write_bytes(b"Mid: ABCDEF234567\r\n\r\nMid: body")
+             return sender.subprocess.CompletedProcess(args, 0)
+         with tempfile.TemporaryDirectory() as d, patch.object(sender.subprocess, "run", fake_compose):
+             _, _, sent = sender.prepare(Path(d), REQUEST, "secret")
+@@ -46,10 +50,25 @@ class PatTests(unittest.TestCase):
+             self.assertEqual((sent.parent.parent / "out" / sent.name).read_bytes(),
+                              b"Mid: ABCDEF234567\r\n\r\nMid: body")
+ 
+-    @unittest.skipUnless(shutil.which("pat"), "Pat is installed in the alerts image")
++    def test_outbox_errors(self):
++        for code, reason in [(2, "address"), (3, "message"), (4, "write"), (5, "verification"),
++                             (0, "missing")]:
++            with tempfile.TemporaryDirectory() as d, patch.object(sender.subprocess, "run") as run:
++                run.return_value.returncode = code
++                with self.assertRaisesRegex(sender.Failure, reason):
++                    sender.prepare(Path(d), REQUEST, "secret")
++
++    @unittest.skipUnless(os.getenv("RELAY_IMAGE_TEST") or shutil.which("relay-outbox"),
++                         "Requires the alerts image")
+     def test_real_offline_compose(self):
+         with tempfile.TemporaryDirectory() as d:
+-            _, _, sent = sender.prepare(Path(d), REQUEST, "dummy")
++            cmd, env, sent = sender.prepare(Path(d), REQUEST, "dummy")
++            # Verify that real Pat loads this isolated configuration without dialing.
++            probe = sender.subprocess.run(cmd + ["--send-only", "env"], cwd=d, env=env,
++                                          capture_output=True, text=True, timeout=12)
++            self.assertEqual(probe.returncode, 0, probe.stderr + probe.stdout)
++            self.assertIn('PAT_MYCALL="CR7CKE"', probe.stdout)
++            self.assertIn(f'PAT_MAILBOX_PATH="{d}/mail"', probe.stdout)
+             self.assertTrue((sent.parent.parent / "out" / sent.name).is_file())
+             self.assertFalse(sent.exists())
+ 
+-- 
+2.56.1
+
