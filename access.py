@@ -63,6 +63,13 @@ class Registry:
                 token TEXT PRIMARY KEY, call TEXT NOT NULL, code TEXT UNIQUE,
                 expires INTEGER, created INTEGER NOT NULL)""")
             db.execute("CREATE TABLE IF NOT EXISTS profiles (owner TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS overlay_blocks (
+                owner TEXT, generation BLOB, part INTEGER, data BLOB,
+                PRIMARY KEY(owner,generation,part)) WITHOUT ROWID""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS clear_overlay AFTER DELETE ON browsers
+                          BEGIN DELETE FROM overlay_blocks WHERE owner=OLD.token; END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS delete_overlay AFTER DELETE ON profiles
+                          BEGIN DELETE FROM overlay_blocks WHERE owner=OLD.owner; END""")
             db.execute("""CREATE TRIGGER IF NOT EXISTS clear_profile AFTER DELETE ON browsers
                           BEGIN DELETE FROM profiles WHERE owner=OLD.token; END""")
 

@@ -270,7 +270,7 @@ bridge = None
 voice = None
 PROFILE_TOKEN = web.ResponseKey("profile_token", str) if hasattr(web, "ResponseKey") else "profile_token"
 SAVE_REQUESTED = web.ResponseKey("save_requested", bool) if hasattr(web, "ResponseKey") else "save_requested"
-SAVE_ENABLED = os.getenv("RELAY_PROFILES") == "1"
+SAVE_ENABLED = os.getenv("RELAY_OVERLAYS") == "1"
 AUTO_AUDIO = os.getenv("RELAY_AUTO_AUDIO") == "1"
 DISPLAY = os.getenv("RELAY_DISPLAY", "png")
 # Width, JPEG quality, max active FPS, target image payload bytes/second.
@@ -656,30 +656,40 @@ async def fresh_session(ws, *, remote=False):
         audio_phase = "waiting"
 
 
-async def offer_temporary_session(ws, token):
-    await ws.send_json({"profileUnavailable": True,
-                        "stage": "Saving is unavailable. Continue without a profile?"})
-    try:
-        msg = await ws.receive(timeout=60)
-    except TimeoutError:
-        raise Problem("Profile choice timed out. Connect without saving.") from None
-    if msg.type != WSMsgType.TEXT or msg.json() != {"type": "temporary"}:
-        raise Problem("Profile unavailable. No login was restored or saved.")
-    # Approval may have expired or been revoked while the prompt was open.
-    profiles.status(ACCESS, token)
-
-
 async def _fresh_session(ws, *, remote):
-    await ws.send_json({"stage": "Starting a fresh Android device"})
+    token = ws.get(PROFILE_TOKEN) if remote else None
+    fingerprint = None
+    stage = "Starting your private Android disk. This can take several minutes." if token else "Starting a fresh Android device"
+    await ws.send_json({"stage": stage})
     try:
         reader, writer = await a.open_unix_connection(str(GUEST_SOCKET))
     except OSError as exc:
         raise Problem("Fresh Android is unavailable. Check the guest manager.") from exc
 
     async def boot():
-        if await a.wait_for(reader.readline(), 240) != b"READY\n":
+        nonlocal fingerprint
+        if SAVE_ENABLED:
+            writer.write(b"P" if token else b"T")
+            await writer.drain()
+        if token:
+            try:
+                async with a.timeout(210):
+                    fingerprint = await profiles.begin(ACCESS, token, reader, writer)
+            except (a.IncompleteReadError, ConnectionError) as exc:
+                raise Problem("Private disk unavailable. Check the station manager or connect unchecked.") from exc
+        if await a.wait_for(reader.readline(), 410 if token else 240) != b"READY\n":
+            if token:
+                raise Problem("Private Android boot failed. Saved data unchanged. Check the manager log.")
             raise Problem("Could not start a fresh Android device.")
         return True
+
+    async def keepalive():
+        # Consume websocket heartbeats while the disk archive is in transit.
+        # No more operator control messages are acted on after Disconnect.
+        while True:
+            msg = await ws.receive()
+            if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR, WSMsgType.CLOSING):
+                raise Problem("Browser disconnected during save.")
 
     async def monitor():
         await reader.read(1)
@@ -698,21 +708,13 @@ async def _fresh_session(ws, *, remote):
             await a.gather(browser, startup, return_exceptions=True)
         if browser.cancelled() and startup.result():
             display = screen_loop if remote else signal_loop
-            token = ws.get(PROFILE_TOKEN) if remote else None
             if token:
-                await ws.send_json({"stage": "Checking saved QSO One profile"})
-                try:
-                    await race(profiles.restore(ACCESS, token), monitor())
-                except profiles.TransferUnavailable:
-                    # Only before restore starts. Never continue from a partial restore.
-                    logging.warning("Android LocalTransport directory unavailable at preflight")
-                    await race(offer_temporary_session(ws, token), monitor())
-                    token = None
-                    del ws[PROFILE_TOKEN]
+                profiles.status(ACCESS, token)
             await race(display(ws), monitor())
             if token and ws.get(SAVE_REQUESTED):
                 try:
-                    await race(profiles.capture(ACCESS, token), monitor())
+                    async with a.timeout(360):
+                        await race(profiles.finish(ACCESS, token, fingerprint, reader, writer), keepalive())
                 except Exception as exc:
                     logging.warning("Profile save failed (%s)", type(exc).__name__)
                     raise Problem("Profile save failed. Previous backup unchanged. Check station support.") from None

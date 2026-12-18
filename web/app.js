@@ -42,6 +42,7 @@ function lift(s) {
 }
 function mute(s) {
   if (!s) return;
+  s.pausedMic = null;
   releaseFrame(s);
   s.joinMic?.cancel();
   s.joinMic = null;
@@ -326,16 +327,6 @@ function startSignal(s) {
           return;
         }
         const m = JSON.parse(e.data);
-        if (m.profileUnavailable && s.useProfile) {
-          window.profileUnavailable?.();
-          if (!window.confirm("This station cannot transfer Android backups. Continue with a fresh QSO One session? Nothing will be restored or saved.")) {
-            return stop(s, "Connection cancelled. Saved profiles are unchanged.");
-          }
-          s.useProfile = false;
-          progress(s, "Opening QSO One without saving…", 65);
-          send(s, {type: "temporary"});
-          return;
-        }
         if (m.display === "png" && tunnel) {
           s.frames = true;
           if (m.voice) window.startVoice(s, m.voice);
@@ -382,7 +373,7 @@ function connect(mic, useProfile = false) {
   s.timeout = setTimeout(
     () =>
       stop(s, "Timed out waiting for Android video. Check Cuttlefish and ADB."),
-    tunnel ? 455000 : 335000,
+    s.useProfile ? 780000 : tunnel ? 455000 : 335000,
   );
   try {
     startSignal(s);
@@ -406,8 +397,8 @@ $("#end").onclick = () => {
   $("#live").hidden = true;
   $("#loading").hidden = false;
   $("#idle").hidden = true;
-  progress(s, "Saving your profile… Keep this tab open.", 95);
-  s.timeout = setTimeout(() => stop(s, "Save confirmation timed out."), 225000);
+  progress(s, "Saving Android disk… Keep this tab open.", 95);
+  s.timeout = setTimeout(() => stop(s, "Save confirmation timed out."), 390000);
   send(s, {type: "stop", save: true});
 };
 $("#back").onclick = () => send(current, { type: "back" });
@@ -562,10 +553,10 @@ $("#talk").onclick = async () => {
           stop(s, "Android did not accept the microphone.");
       }, 15000);
     }
-    if (valid(s) && s.track) {
+    if (valid(s) && s.track === track && !s.pausedMic) {
       $("#talk").setAttribute("aria-pressed", "true");
       $("#talk span").textContent = "Mic on";
-      notice("Microphone shared with Android. Use QSO One’s PTT to talk.");
+      notice("Mic on. Switching tabs pauses it until you return.");
     }
   } catch (e) {
     track?.stop();
@@ -620,10 +611,49 @@ window.onblur = () => {
   releaseKeys(current);
 };
 window.onpagehide = () => stop(current);
-document.onvisibilitychange = () => {
-  if (document.hidden && current) {
-    lift(current);
-    mute(current);
+document.onvisibilitychange = async () => {
+  const s = current;
+  if (!s) return;
+  if (document.hidden) {
+    releaseFrame(s);
+    lift(s);
+    releaseKeys(s);
+    const track = s.track;
+    if (!s.active || !track || track.readyState !== "live" ||
+        (!track.enabled && s.pausedMic?.track !== track)) return mute(s);
+    // Keep the existing grant and sender. Invalidate any earlier resume attempt.
+    track.enabled = false;
+    s.pausedMic = { track };
+    $("#talk").setAttribute("aria-pressed", "false");
+    $("#talk span").textContent = "Mic paused";
+    return;
+  }
+  const pause = s.pausedMic;
+  if (!pause) return;
+  const { track } = pause;
+  const pending = () => valid(s) && s.pausedMic === pause &&
+    s.track === track && !document.hidden;
+  let timer;
+  try {
+    if (s.voice) await Promise.race([
+      s.voice.resume(),
+      new Promise((_, reject) => { timer = setTimeout(reject, 3000); }),
+    ]);
+    if (!pending()) return;
+    if (!s.active || track.readyState !== "live" || track.muted)
+      throw Error("Mic unavailable");
+    s.pausedMic = null;
+    track.enabled = true;
+    $("#talk").setAttribute("aria-pressed", "true");
+    $("#talk span").textContent = "Mic on";
+    notice("Mic resumed. Hold QSO One’s PTT to talk.");
+  } catch {
+    if (pending()) {
+      mute(s);
+      notice("Mic off. Tap the mic button to reconnect.");
+    }
+  } finally {
+    clearTimeout(timer);
   }
 };
 
