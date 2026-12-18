@@ -5,14 +5,26 @@ window.stationAccess = function (connect) {
   const main = get("connect"), forget = get("forget-browser");
   const input = get("callsign"), intro = get("intro"), panel = get("contacts");
   let status, timer, code, working = false;
-  const licensed = get("licensed"), privacy = get("private-diag");
+  const licensed = get("licensed"), privacy = get("include-diag");
+  const auto = get("auto-use"), email = get("qso-email"), pass = get("qso-pass");
+  let saved = false;
+  function resetLogin() {
+    auto.checked = false;
+    pass.value = email.value = "";
+  }
+  if (auto) auto.onchange = syncSetup;
   function syncSetup() {
     privacy.disabled = !licensed.checked;
     if (privacy.disabled) privacy.checked = false;
+    if (auto) {
+      auto.disabled = !licensed.checked || get("auto-box").hidden;
+      if (auto.disabled || !auto.checked) resetLogin();
+      get("auto-fields").hidden = !auto.checked || saved;
+    }
     get("setup-hint").textContent = !licensed.checked
       ? "Confirm your licence above to enable the diagnostics option."
-      : privacy.checked ? "Both answers will be sent when you connect."
-      : "You’ll choose diagnostics in QSO One.";
+      : privacy.checked ? "Continue with identified diagnostics."
+      : "Continue without callsign or account.";
   }
   if (licensed && privacy) {
     licensed.onchange = privacy.onchange = syncSetup;
@@ -96,6 +108,14 @@ window.stationAccess = function (connect) {
     const setup = get("setup-options");
     if (setup) {
       setup.hidden = status !== "approved";
+      if (auto) {
+        get("auto-box").hidden = !data.autoLogin || setup.hidden;
+        if (saved !== !!data.hasLogin || previous !== "approved") resetLogin();
+        saved = !!data.hasLogin;
+        get("auto-caption").textContent = saved ? "Use saved QSO One login" : "Save login info and sign in";
+        get("remove-login").hidden = !saved;
+        syncSetup();
+      }
       if (setup.hidden || previous !== "approved") {
         licensed.checked = privacy.checked = false;
         syncSetup();
@@ -135,7 +155,7 @@ window.stationAccess = function (connect) {
       if (action === "connect" && status === "approved" &&
           get("share-mic")?.checked && window.canShareMic?.())
         mic = window.prepareMic();
-      if (["request", "forget", "delete-profile"].includes(action)) {
+      if (["request", "forget", "delete-profile", "remove-login"].includes(action)) {
         const response = await fetch("/access/" + action, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ callsign: input.value }),
@@ -160,6 +180,26 @@ window.stationAccess = function (connect) {
         const box = get("save-login");
         const useProfile = !!(data.profiles && box?.checked);
         if (box) box.checked = false;
+        if (data.autoLogin && auto?.checked && !auto.disabled && !saved) {
+          if (!email.value || !email.checkValidity() || !pass.value) {
+            intro.textContent = "Enter your QSO One email and password.";
+            return;
+          }
+          const body = JSON.stringify({email:email.value.trim(), password:pass.value});
+          pass.value = "";
+          const result = await fetch("/access/save-login", {
+            method:"POST", headers:{"Content-Type":"application/json"}, body, redirect:"error"
+          });
+          if (!result.ok) {
+            intro.textContent = (await result.json()).error || "Could not save login.";
+            return;
+          }
+          saved = true;
+          email.value = "";
+          get("auto-fields").hidden = true;
+          get("remove-login").hidden = false;
+          get("auto-caption").textContent = "Use saved QSO One login";
+        }
         connect(mic, useProfile);
         mic = null;
       }
@@ -180,7 +220,11 @@ window.stationAccess = function (connect) {
   if (get("delete-profile")) get("delete-profile").onclick = () => {
     if (confirm("Delete this browser’s QSO One backup from the station?")) update("delete-profile");
   };
+  if (get("remove-login")) get("remove-login").onclick = () => {
+    if (confirm("Delete the QSO One login saved for this browser?")) update("remove-login");
+  };
   forget.onclick = () => {
+    if (saved && !confirm("Forget this browser and delete its saved QSO One login?")) return;
     if (get("delete-profile")?.hidden === false &&
         !confirm("Forget this browser and delete its saved QSO One backup?")) return;
     update("forget");
