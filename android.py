@@ -1,6 +1,7 @@
 """Only fixed commands to the existing Cuttlefish ADB server. No user-supplied shell."""
 
 import asyncio as a
+import os
 import re
 import xml.etree.ElementTree as ET
 
@@ -99,6 +100,8 @@ async def prepare(notify):
         raise Problem(
             "ADB is unavailable. Run the ADB reconnect command in the guide."
         ) from None
+    if os.getenv("RELAY_DIALOG_PROBE") == "1":
+        return  # Leave onboarding to the operator during a diagnostic session.
     await notify("Preparing your screen")
     seen = set()
     for _ in range(3):
