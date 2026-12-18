@@ -144,7 +144,8 @@ uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
                 # A previous screen may still be visible during a transition.
                 # Never tap it twice or poll an editable form.
                 if (licensed and retries and "EditText" not in xml
-                        and (step or "<hierarchy" not in xml or "<node" not in xml)):
+                        and (step or "<hierarchy" not in xml or "<node" not in xml
+                             or 'clickable="true"' not in xml)):
                     retries -= 1
                     continue
                 break
@@ -222,44 +223,63 @@ async def verify_focus():
         raise Problem("App lost focus")
 
 
+async def wait_form(check, reason, attempts=3):
+    """Retry reads only. Never replay a tap, text input or submission."""
+    for attempt in range(attempts):
+        if attempt:
+            await a.sleep(.45)
+        try:
+            form = await login_screen()
+        except TimeoutError:
+            if attempt + 1 == attempts:
+                raise
+            continue
+        if form and check(form):
+            return form
+    raise Problem(reason)
+
+
 async def sign_in(load, keyboard, notify):
-    form = await login_screen()
-    if not form:
-        # Unknown prompt or different app version. No credentials loaded.
-        raise Problem("Unexpected login screen")
-    await notify("Signing in to QSO One")
-    for index in (0, 1):
+    form = await wait_form(lambda f: True, "Unexpected login screen", 4)
+    for index, name in enumerate(("Email", "Password")):
+        await notify("Entering QSO One " + name.lower())
         field = form[index]
-        if field.get("text", "").strip() not in ("", ("Email", "Password")[index]):
+        if field.get("text", "").strip() not in ("", name):
             raise Problem("Field not empty")
         x, y = target(field)
         await verify_focus()
         await shell(f"input tap {x} {y}", 3)
         await a.sleep(.3)
-        form = await login_screen()
-        if not form or form[index].get("focused") != "true":
-            raise Problem("Wrong field")
+        form = await wait_form(lambda f: f[index].get("focused") == "true",
+                               name + " focus")
+        if form[index].get("text", "").strip() not in ("", name):
+            raise Problem("Field not empty")
+        credentials = load()
+        if index and form[0].get("text") != credentials[0]:
+            raise Problem("Email mismatch")
         await verify_focus()
-        if not await keyboard({"text": load()[index]}):
-            raise Problem("Input unavailable")
+        if not await keyboard({"text": credentials[index]}):
+            raise Problem(name + " input")
         await a.sleep(.25)
         if "mInputShown=true" in await shell("dumpsys input_method | grep mInputShown", 3):
             await verify_focus()
             await shell("input keyevent KEYCODE_BACK", 3)
             await a.sleep(.3)
-        form = await login_screen()
-        if not form or form[0].get("text") != load()[0]:
-            raise Problem("Email mismatch")
+        form = await wait_form(lambda f: f[0].get("text") == credentials[0],
+                               name + " readback")
+        del credentials
     x, y = target(form[2])
     await verify_focus()
     await shell(f"input tap {x} {y}", 3)
     await notify("Waiting for the QSO One login form to close")
-    # Keep display and controls disconnected until two consecutive clean snapshots.
-    # This detects form dismissal, not server-side authentication success.
     clean = 0
-    for _ in range(5):
+    for _ in range(8):
         await a.sleep(.55)
-        tree = ET.fromstring(await form_xml())
+        try:
+            tree = ET.fromstring(await form_xml())
+        except (ET.ParseError, TimeoutError):
+            clean = 0
+            continue
         await verify_focus()
         nodes = [n for n in tree.iter("node") if n.get("package") == PKG]
         if (not nodes or any(n.get("password") == "true" or

@@ -36,10 +36,30 @@ class Login(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x.args[0]["text"] for x in keyboard.await_args_list], [email, "test!"])
         self.assertEqual(sum("input tap" in x.args[0] for x in shell.await_args_list), 3)
 
+    async def test_slow_form_and_partial_snapshots(self):
+        email = "test@example.invalid"
+        keyboard = AsyncMock(return_value=True)
+        clean = '<hierarchy><node package="com.qsoone.qso_one"/></hierarchy>'
+        with (patch.object(android, "form_xml", side_effect=["", clean, clean]),
+              patch.object(android, "login_screen", side_effect=[
+                None, page(), page(), page(focus=0), page(), page(email),
+                None, page(email, 1), page(email)]),
+              patch.object(android, "shell", return_value=" u0 com.qsoone.qso_one/.MainActivity") as shell,
+              patch.object(android.a, "sleep")):
+            await android.sign_in(lambda: [email, "test!"], keyboard, AsyncMock())
+        self.assertEqual(keyboard.await_count, 2)
+        self.assertEqual(sum("input tap" in x.args[0] for x in shell.await_args_list), 3)
+
+    def test_private_errors(self):
+        with self.assertLogs(level="WARNING") as logs:
+            error = station.login_failure(android.Problem("sensitive-example"), "email")
+        self.assertNotIn("sensitive-example", str(error) + str(logs.output))
+        self.assertIn("email", str(error))
+
     async def test_unrecognized_form_or_focus(self):
         load = Mock()
         self.assertIsNone(page(secret=False))
-        with (patch.object(android, "login_screen", side_effect=[None, page(), page(focus=1)]),
+        with (patch.object(android, "login_screen", side_effect=[None] * 4 + [page()] + [page(focus=1)] * 3),
               patch.object(android, "shell", return_value=" u0 com.qsoone.qso_one/.MainActivity"),
               patch.object(android.a, "sleep")):
             with self.assertRaises(android.Problem):

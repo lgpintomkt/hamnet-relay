@@ -514,6 +514,36 @@ LOGIN_TOKEN = web.ResponseKey("login_token", tuple) if hasattr(web, "ResponseKey
 ONBOARDING = web.ResponseKey("onboarding", str) if hasattr(web, "ResponseKey") else "onboarding"
 
 
+# Static messages only. Never relay exception details, Android XML or typed text.
+LOGIN_ERRORS = {
+    "Unexpected login screen": "The expected login form did not appear. Check for a popup or app update.",
+    "Field not empty": "A login field was already filled. Input stopped.",
+    "Email focus": "Android could not confirm focus on the email field.",
+    "Password focus": "Android could not confirm focus on the password field.",
+    "App lost focus": "QSO One lost focus.",
+    "Email input": "Android could not type the email.",
+    "Password input": "Android could not type the password.",
+    "Email readback": "The login form or email could not be verified after entering the email.",
+    "Password readback": "The login form or email could not be verified after entering the password.",
+    "Email mismatch": "The email changed before password entry.",
+    "Unavailable control": "A required login control was disabled or unavailable.",
+    "Invisible control": "A required login control was off screen.",
+    "Sign-in not confirmed": "Submitted once. Android could not confirm the login form closed.",
+    "Enrollment changed": "Enrollment changed. Refresh and check your saved login.",
+}
+
+
+def login_failure(exc, stage):
+    if isinstance(exc, TimeoutError):
+        reason = "Timed out"
+    elif isinstance(exc, Problem):
+        reason = LOGIN_ERRORS.get(str(exc), "Android or enrollment check failed")
+    else:
+        reason = "Android connection interrupted"
+    logging.warning("QSO One auto login [%s] %s", stage, reason)
+    return Problem(f"Auto login stopped ({stage}). {reason}")
+
+
 async def screen_loop(ws):
     """Attach audio only for the lifetime of an approved screen session."""
     async def notify(text):
@@ -528,13 +558,22 @@ async def screen_loop(ws):
                                      private=(choices != "include") if licensed else None), 60)
     login = ws.get(LOGIN_TOKEN)
     if AUTO_LOGIN and isinstance(login, tuple) and licensed:
+        stage = "checking form"
+
+        async def progress(message):
+            nonlocal stage
+            stage = {"Entering QSO One email": "email",
+                     "Entering QSO One password": "password",
+                     "Waiting for the QSO One login form to close": "after submit"}.get(message, stage)
+            await notify(message)
+
         await notify("Checking the QSO One sign-in screen")
         try:
-            async with a.timeout(55):
+            async with a.timeout(85):
                 await android.sign_in(lambda: enrollment.credentials(ACCESS, *login),
-                                      display_keyboard, notify)
-        except (Problem, TimeoutError, OSError, a.IncompleteReadError):
-            raise Problem("Auto login stopped before sharing the screen. Check setup and enrollment.") from None
+                                      display_keyboard, progress)
+        except (Problem, TimeoutError, OSError, a.IncompleteReadError) as exc:
+            raise login_failure(exc, stage) from None
     if os.getenv("RELAY_FAST_UI") == "1":
         try:
             await android.shell("settings put global window_animation_scale 0 && "
