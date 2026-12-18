@@ -312,9 +312,9 @@ function onboardingQuery() {
   const panel = $("#setup-options");
   if (!panel || panel.hidden) return "";
   const license = $("#licensed"), privacy = $("#private-diag");
-  const choice = license.checked ? (privacy.checked ? "both" : "licensed") :
-    (privacy.checked ? "private" : "");
+  const choice = license.checked ? (privacy.checked ? "both" : "licensed") : "";
   license.checked = privacy.checked = false;
+  license.onchange?.();
   return choice ? "?setup=" + choice : "";
 }
 
