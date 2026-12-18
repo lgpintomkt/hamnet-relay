@@ -4,6 +4,8 @@ services:
     build: .
     # Publish only the configured WebRTC media range via a station override.
     environment:
+      RELAY_DISPLAY: "${RELAY_DISPLAY:-png}"
+      RELAY_FAST_UI: "${RELAY_FAST_UI:-0}"
       CVD_ID: "${CVD_ID:-cvd_1-1-1}"
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
     init: true

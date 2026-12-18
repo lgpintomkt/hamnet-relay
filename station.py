@@ -268,6 +268,9 @@ async def signal_loop(ws):
 bridge = None
 voice = None
 AUTO_AUDIO = os.getenv("RELAY_AUTO_AUDIO") == "1"
+DISPLAY = os.getenv("RELAY_DISPLAY", "png")
+# Width, JPEG quality, max active FPS, target image payload bytes/second.
+PROFILES = {"economy": (360, 0.62, 4, 48000), "balanced": (540, 0.76, 10, 100000)}
 audio_phase = "waiting"
 audio_levels = {}
 last_beat = 0.0
@@ -284,6 +287,7 @@ async def audio_status(req):
     online = bridge_online()
     return web.json_response({"automatic": AUTO_AUDIO, "online": online,
                               "phase": audio_phase if online else "offline",
+                              "display": voice.stats if voice else {},
                               "operator": bool(voice and voice.client is not None and
                                                not voice.client.closed),
                               "levels": audio_levels if online and voice else {}})
@@ -295,11 +299,49 @@ class Voice:
         self.key = secrets.token_urlsafe(32)
         self.client = None
         self.ready = False
+        self.video = False
+        self.pending = None
+        self.retry = 0
+        self.stats = dict(source="starting", frames=0, bytes=0, samples=0, misses=0)
+
+    def picture(self, data):
+        # A fresh challenge per pull prevents late responses crossing sessions.
+        if not self.pending or len(data) > 98304 + 17:
+            return
+        token, future = self.pending
+        if not future.done() and data.startswith(token):
+            jpeg = data[len(token):]
+            valid = jpeg.startswith(b"\xff\xd8\xff") and jpeg.endswith(b"\xff\xd9")
+            future.set_result(jpeg if valid else None)
+
+    async def pull(self, profile):
+        if (voice is not self or not self.video or self.owner.closed
+                or time.monotonic() < self.retry):
+            return None
+        token = b"\x00" + secrets.token_bytes(16)
+        future = a.get_running_loop().create_future()
+        self.pending = token, future
+        try:
+            async with a.timeout(0.35):
+                await self.owner.send_json({"session": self.key, "pull": token.hex(),
+                                            "width": profile[0], "quality": profile[1]})
+                jpeg = await future
+                if jpeg and voice is self:
+                    return jpeg
+        except (TimeoutError, ConnectionError):
+            pass
+        finally:
+            self.pending = None
+        self.retry = time.monotonic() + 3
+        self.stats["misses"] += 1
+        return None
 
     async def close(self):
         global voice
         if voice is self:
             voice = None
+        if self.pending and not self.pending[1].done():
+            self.pending[1].set_result(None)
         if self.client:
             await self.client.close()
         if not self.owner.closed:
@@ -357,6 +399,9 @@ async def station_bridge(req):
             if not current or current.owner is not ws:
                 continue
             if message.type == WSMsgType.BINARY:
+                if message.data.startswith(b"\x00"):
+                    current.picture(message.data)
+                    continue
                 if (len(message.data) == 363 and message.data.startswith(current.key.encode())
                         and current.ready and current.client):
                     try:
@@ -368,9 +413,11 @@ async def station_bridge(req):
                 break
             if data.get("session") != current.key:
                 continue
-            if isinstance(data.get("levels"), dict):
+            if data.get("video") is True and DISPLAY in PROFILES:
+                current.video = True
+            elif isinstance(data.get("levels"), dict):
                 audio_levels = {k: v for k, v in data["levels"].items()
-                                if k in ("mic", "output", "micPeak", "outputPeak", "tx", "rx")
+                                if k in ("mic", "output", "micPeak", "outputPeak", "tx", "rx", "videoBytes", "decoded")
                                 and type(v) is int and 0 <= v < 2**53}
             elif data.get("ready"):
                 audio_phase = "connected"
@@ -401,7 +448,8 @@ async def voice_peer(current):
             current.forward, read = await a.wait_for(connect_cvd(http, Signals()), 20)
             if current is voice:
                 audio_phase = "negotiating"
-                await current.owner.send_json({"start": current.key})
+                await current.owner.send_json({"start": current.key, **(
+                    {"display": DISPLAY} if DISPLAY in PROFILES else {})})
                 await read()
     except Exception as exc:
         if current is voice:
@@ -453,6 +501,13 @@ async def screen_loop(ws):
         await ws.send_json({"stage": text})
 
     await a.wait_for(android.prepare(notify), 60)
+    if os.getenv("RELAY_FAST_UI") == "1":
+        try:
+            await android.shell("settings put global window_animation_scale 0 && "
+                                "settings put global transition_animation_scale 0 && "
+                                "settings put global animator_duration_scale 0", 4)
+        except (Problem, TimeoutError, OSError, a.IncompleteReadError):
+            logging.warning("Could not disable guest animations")
     await notify("Loading Android display")
     global voice, audio_phase, audio_levels
     if AUTO_AUDIO and not bridge_online():
@@ -487,16 +542,44 @@ async def screen_commands(ws, touch):
     frame_requested = a.Event()
     clock = a.get_running_loop()
 
+    current = voice
+    profile = PROFILES.get(DISPLAY)
+    activity = a.Event()
+    active_until = 0
+
     async def frames():
         previous = None
         earliest = 0
         while True:
             await frame_requested.wait()
-            await a.sleep(max(0, earliest - clock.time()))
-            earliest = clock.time() + 1
-            frame = await android.screen_png()
-            digest = hashlib.sha256(frame).digest()
             frame_requested.clear()
+            await a.sleep(max(0, earliest - clock.time()))
+            if (profile and current and current is voice and current.video
+                    and time.monotonic() >= current.retry and clock.time() >= active_until):
+                # A new command wakes idle polling without bypassing the RF budget.
+                activity.clear()
+                try:
+                    await a.wait_for(activity.wait(), 0.45)
+                except TimeoutError:
+                    pass
+            start = clock.time()
+            frame = await current.pull(profile) if profile and current else None
+            fast = frame is not None
+            if not fast:
+                frame = await android.screen_png()
+            digest = hashlib.sha256(frame).digest()
+            interval = 1.0
+            if fast:
+                interval = max(1 / profile[2], len(frame) / profile[3] if digest != previous else 0)
+            earliest = start + interval
+            if current:
+                stats = current.stats
+                stats.update(source="jpeg" if fast else "png",
+                             captureMs=round((clock.time() - start) * 1000))
+                stats["samples"] += 1
+                if digest != previous:
+                    stats["frames"] += 1
+                    stats["bytes"] += len(frame)
             if digest == previous:
                 await ws.send_json({"unchanged": True})
             else:
@@ -504,6 +587,7 @@ async def screen_commands(ws, touch):
                 previous = digest
 
     async def commands():
+        nonlocal active_until
         deadline = 0
         while True:
             if touch.last and clock.time() >= deadline:
@@ -540,6 +624,9 @@ async def screen_commands(ws, touch):
                 await android.shell("input keyevent KEYCODE_BACK")
             else:
                 raise Problem("Unsupported display command. Reload the page.")
+            if kind in ("pointer", "keyboard", "back"):
+                active_until = clock.time() + 1.5
+                activity.set()
 
     await race(commands(), frames())
 
