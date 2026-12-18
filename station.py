@@ -506,6 +506,9 @@ async def display_keyboard(data):
     return False
 
 
+ONBOARDING = web.ResponseKey("onboarding", str) if hasattr(web, "ResponseKey") else "onboarding"
+
+
 async def screen_loop(ws):
     """Attach audio only for the lifetime of an approved screen session."""
     async def notify(text):
@@ -513,7 +516,9 @@ async def screen_loop(ws):
 
     if os.getenv("RELAY_NOTIFICATIONS") == "1":
         await android.shell("pm grant com.qsoone.qso_one android.permission.POST_NOTIFICATIONS")
-    await a.wait_for(android.prepare(notify), 60)
+    choices = ws.get(ONBOARDING, "")
+    await a.wait_for(android.prepare(notify, licensed=choices in ("licensed", "both"),
+                                     private=choices in ("private", "both")), 60)
     if os.getenv("RELAY_FAST_UI") == "1":
         try:
             await android.shell("settings put global window_animation_scale 0 && "
@@ -849,6 +854,7 @@ async def station(request):
                         if not SAVE_ENABLED or not ACCESS.remember:
                             raise Problem("Profile saving unavailable.")
                         ws[PROFILE_TOKEN] = request.cookies[access.COOKIE]
+                    ws[ONBOARDING] = request.query.get("setup", "")
                     await fresh_session(ws, remote=True)
                 else:
                     await fresh_session(ws)

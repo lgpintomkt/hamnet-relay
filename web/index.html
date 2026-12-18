@@ -135,6 +135,15 @@
           <input type="checkbox" id="share-mic" checked>
           Share microphone when connected
         </label>
+        <details id="setup-options" hidden>
+          <summary>Skip QSO One prompts for this session</summary>
+          <label style="display:block"><input id="licensed" type="checkbox" autocomplete="off">
+            I hold a valid amateur radio licence. Answer “Yes, I'm licensed” for me.</label>
+          <label style="display:block"><input id="private-diag" type="checkbox" autocomplete="off">
+            Continue without including my callsign and account in diagnostics.
+            QSO One still reports connection activity.</label>
+          <p>Leave a box unchecked to answer in QSO One.</p>
+        </details>
         <div id="profiles" hidden>
           <label><input id="save-login" type="checkbox" autocomplete="off"> Save login info</label>
           <p>Stores this emulator’s changes, including other app data. Starts more slowly.</p>
