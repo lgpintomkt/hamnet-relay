@@ -5,6 +5,20 @@ window.stationAccess = function (connect) {
   const main = get("connect"), forget = get("forget-browser");
   const input = get("callsign"), intro = get("intro"), panel = get("contacts");
   let status, timer, code, working = false;
+  const licensed = get("licensed"), privacy = get("private-diag");
+  function syncSetup() {
+    privacy.disabled = !licensed.checked;
+    if (privacy.disabled) privacy.checked = false;
+    get("setup-hint").textContent = !licensed.checked
+      ? "Confirm your licence above to enable the diagnostics option."
+      : privacy.checked ? "Both answers will be sent when you connect."
+      : "You’ll choose diagnostics in QSO One.";
+  }
+  if (licensed && privacy) {
+    licensed.onchange = privacy.onchange = syncSetup;
+    licensed.checked = privacy.checked = false;
+    syncSetup();
+  }
   function add(tag, text, parent = panel) {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -83,7 +97,8 @@ window.stationAccess = function (connect) {
     if (setup) {
       setup.hidden = status !== "approved";
       if (setup.hidden || previous !== "approved") {
-        get("licensed").checked = get("private-diag").checked = false;
+        licensed.checked = privacy.checked = false;
+        syncSetup();
       }
     }
     const mic = get("join-mic");

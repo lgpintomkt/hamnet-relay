@@ -125,7 +125,8 @@ async def prepare(notify, *, licensed=False, private=False):
     await notify("Preparing your screen")
     deadline = a.get_running_loop().time() + 26
     seen = set()
-    for _ in range(6):
+    retries = 2
+    for _ in range(8):
         try:
             if a.get_running_loop().time() >= deadline:
                 break
@@ -139,12 +140,24 @@ uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
             )
             step = next_step(xml, licensed, private)
             if not step or step[0] in seen:
+                # A previous screen may still be visible during a transition.
+                # Never tap it twice or poll an editable form.
+                if (licensed and retries and "EditText" not in xml
+                        and (step or "<hierarchy" not in xml or "<node" not in xml)):
+                    retries -= 1
+                    continue
                 break
             name, (x, y) = step
             seen.add(name)
             focus = await shell("dumpsys window | grep mCurrentFocus", 3)
             if not re.search(r"\s" + re.escape(PKG) + "/", focus):
                 break
+            if name == "yes, i'm licensed":
+                await notify("Confirming your licence in QSO One")
+            elif name == "exclude callsign":
+                await notify("Turning off callsign and account reporting")
+            elif name == "continue":
+                await notify("Continuing with connection diagnostics only")
             await shell(f"input tap {x} {y}", 3)
         except (ET.ParseError, TimeoutError, OSError, Problem, a.IncompleteReadError):
             break

@@ -1,0 +1,214 @@
+diff --git a/android.py b/android.py
+index 8e413f4..1aa2ae9 100644
+--- a/android.py
++++ b/android.py
+@@ -125,7 +125,8 @@ async def prepare(notify, *, licensed=False, private=False):
+     await notify("Preparing your screen")
+     deadline = a.get_running_loop().time() + 26
+     seen = set()
+-    for _ in range(6):
++    retries = 2
++    for _ in range(8):
+         try:
+             if a.get_running_loop().time() >= deadline:
+                 break
+@@ -139,12 +140,24 @@ uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
+             )
+             step = next_step(xml, licensed, private)
+             if not step or step[0] in seen:
++                # A previous screen may still be visible during a transition.
++                # Never tap it twice or poll an editable form.
++                if (licensed and retries and "EditText" not in xml
++                        and (step or "<hierarchy" not in xml or "<node" not in xml)):
++                    retries -= 1
++                    continue
+                 break
+             name, (x, y) = step
+             seen.add(name)
+             focus = await shell("dumpsys window | grep mCurrentFocus", 3)
+             if not re.search(r"\s" + re.escape(PKG) + "/", focus):
+                 break
++            if name == "yes, i'm licensed":
++                await notify("Confirming your licence in QSO One")
++            elif name == "exclude callsign":
++                await notify("Turning off callsign and account reporting")
++            elif name == "continue":
++                await notify("Continuing with connection diagnostics only")
+             await shell(f"input tap {x} {y}", 3)
+         except (ET.ParseError, TimeoutError, OSError, Problem, a.IncompleteReadError):
+             break
+diff --git a/tests/onboarding.cjs b/tests/onboarding.cjs
+index d7f1e7c..12a47df 100644
+--- a/tests/onboarding.cjs
++++ b/tests/onboarding.cjs
+@@ -2,13 +2,13 @@ const test = require("node:test");
+ const assert = require("node:assert/strict");
+ const vm = require("node:vm");
+ const fs = require("node:fs");
+-test("onboarding choices are independent and consumed once", () => {
++test("onboarding choices require licence confirmation and consumed once", () => {
+   const app = fs.readFileSync("web/app.js", "utf8");
+   const nodes = {"#setup-options": {hidden:false}, "#licensed": {}, "#private-diag": {}};
+   const query = vm.runInNewContext(app.slice(app.indexOf("function onboardingQuery()"),
+     app.indexOf("function startSignal(s)")) + "onboardingQuery", {$: id => nodes[id]});
+   for (const [yes, privacy, queryString] of [[false,false,""], [true,false,"?setup=licensed"],
+-      [false,true,"?setup=private"], [true,true,"?setup=both"]]) {
++      [false,true,""], [true,true,"?setup=both"]]) {
+     nodes["#licensed"].checked = yes;
+     nodes["#private-diag"].checked = privacy;
+     assert.equal(query(),queryString);
+diff --git a/web/access.js b/web/access.js
+index d4b22fa..3dd7a67 100644
+--- a/web/access.js
++++ b/web/access.js
+@@ -5,6 +5,20 @@ window.stationAccess = function (connect) {
+   const main = get("connect"), forget = get("forget-browser");
+   const input = get("callsign"), intro = get("intro"), panel = get("contacts");
+   let status, timer, code, working = false;
++  const licensed = get("licensed"), privacy = get("private-diag");
++  function syncSetup() {
++    privacy.disabled = !licensed.checked;
++    if (privacy.disabled) privacy.checked = false;
++    get("setup-hint").textContent = !licensed.checked
++      ? "Confirm your licence above to enable the diagnostics option."
++      : privacy.checked ? "Both answers will be sent when you connect."
++      : "You’ll choose diagnostics in QSO One.";
++  }
++  if (licensed && privacy) {
++    licensed.onchange = privacy.onchange = syncSetup;
++    licensed.checked = privacy.checked = false;
++    syncSetup();
++  }
+   function add(tag, text, parent = panel) {
+     const node = document.createElement(tag);
+     node.textContent = text;
+@@ -83,7 +97,8 @@ window.stationAccess = function (connect) {
+     if (setup) {
+       setup.hidden = status !== "approved";
+       if (setup.hidden || previous !== "approved") {
+-        get("licensed").checked = get("private-diag").checked = false;
++        licensed.checked = privacy.checked = false;
++        syncSetup();
+       }
+     }
+     const mic = get("join-mic");
+diff --git a/web/app.js b/web/app.js
+index 7f33c68..ec1e4e9 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -312,9 +312,9 @@ function onboardingQuery() {
+   const panel = $("#setup-options");
+   if (!panel || panel.hidden) return "";
+   const license = $("#licensed"), privacy = $("#private-diag");
+-  const choice = license.checked ? (privacy.checked ? "both" : "licensed") :
+-    (privacy.checked ? "private" : "");
++  const choice = license.checked ? (privacy.checked ? "both" : "licensed") : "";
+   license.checked = privacy.checked = false;
++  license.onchange?.();
+   return choice ? "?setup=" + choice : "";
+ }
+ 
+diff --git a/web/index.html b/web/index.html
+index ee16ea6..9d6f8c1 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -135,15 +135,6 @@
+           <input type="checkbox" id="share-mic" checked>
+           Share microphone when connected
+         </label>
+-        <details id="setup-options" hidden>
+-          <summary>Skip QSO One prompts for this session</summary>
+-          <label style="display:block"><input id="licensed" type="checkbox" autocomplete="off">
+-            I hold a valid amateur radio licence. Answer “Yes, I'm licensed” for me.</label>
+-          <label style="display:block"><input id="private-diag" type="checkbox" autocomplete="off">
+-            Continue without including my callsign and account in diagnostics.
+-            QSO One still reports connection activity.</label>
+-          <p>Leave a box unchecked to answer in QSO One.</p>
+-        </details>
+         <div id="profiles" hidden>
+           <label><input id="save-login" type="checkbox" autocomplete="off"> Save login info</label>
+           <p>Stores this emulator’s changes, including other app data. Starts more slowly.</p>
+@@ -162,6 +153,25 @@
+           </details>
+           <button type="button" id="delete-profile" hidden>Delete saved login and settings</button>
+         </div>
++        <section id="setup-options" hidden aria-labelledby="setup-heading">
++          <div class="setup-header">
++            <strong id="setup-heading">QSO One setup</strong>
++            <span>This session</span>
++          </div>
++          <label>
++            <input id="licensed" type="checkbox" autocomplete="off">
++            <span>I’m a licensed amateur radio operator
++              <small>Answer “Yes, I’m licensed” in QSO One for me.</small>
++            </span>
++          </label>
++          <label>
++            <input id="private-diag" type="checkbox" autocomplete="off" disabled>
++            <span>Exclude my callsign and account
++              <small>Continue with connection diagnostics only. QSO One still records network activity.</small>
++            </span>
++          </label>
++          <div id="setup-hint" role="status">Leave both unchecked to answer in QSO One.</div>
++        </section>
+         <button id="connect" class="primary">
+           Reconnect <svg><use href="#arrow" /></svg>
+         </button>
+diff --git a/web/style.css b/web/style.css
+index 62c362c..b510be6 100644
+--- a/web/style.css
++++ b/web/style.css
+@@ -553,3 +553,53 @@ main meter { width: 90%; height: 24px; }
+ #profiles details p { text-align: left; font-size: 14px; }
+ #profile-state { display: block; font-size: 13px; }
+ #delete-profile { font-size: 14px; padding: 6px; }
++
++#setup-options {
++  margin: 16px 0;
++  padding: 14px 16px;
++  background: #101c27;
++  border: 1px solid #293d4b;
++  border-radius: 16px;
++  text-align: left;
++  font-size: 15px;
++  line-height: 1.4;
++}
++.setup-header {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 8px;
++  margin-bottom: 4px;
++}
++.setup-header span {
++  color: var(--mint);
++  font-size: 12px;
++  background: #163332;
++  border-radius: 14px;
++  padding: 3px 9px;
++}
++#setup-options label {
++  display: flex;
++  align-items: flex-start;
++  padding: 12px 0;
++  gap: 10px;
++  cursor: pointer;
++}
++#setup-options label + label { border-top: 1px solid var(--line); }
++#setup-options input {
++  flex: none;
++  width: 19px;
++  height: 19px;
++  margin: 1px 0;
++  accent-color: var(--mint);
++}
++#setup-options input:checked + span { color: var(--mint); }
++#setup-options input:disabled + span { color: var(--sub); }
++#setup-options small, #setup-hint {
++  display: block;
++  margin-top: 3px;
++  color: #b6c7d4;
++  font-size: 13px;
++}
++#setup-hint { color: var(--mint); }
++main:has(#setup-options:not([hidden])) .art { width: min(65vw, 360px, 42vh); }
