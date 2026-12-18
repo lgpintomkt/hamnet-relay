@@ -1,0 +1,191 @@
+diff --git a/profiles.py b/profiles.py
+index f31107e1d44d0a2c4861480d292a235422089680..5b6cd6ed926fb96a2a516c6802a3d5aa57553b3c 100644
+--- a/profiles.py
++++ b/profiles.py
+@@ -83,6 +83,10 @@ async def backup(package):
+         raise Problem("Android did not confirm the requested local backup.")
+ 
+ 
++class TransferUnavailable(Problem):
++    """The clean guest failed preflight before any profile was applied."""
++
++
+ async def check_transport():
+     await local()
+     # Do not let an operator sign in expecting persistence on an unsupported image.
+@@ -93,7 +97,7 @@ async def check_transport():
+         result = await android.shell(f"test -r {directory} && test -w {directory} && "
+                                      f"test -x {directory} && echo READY")
+         if result != "READY":
+-            raise Problem("Android backup transfer unavailable on this guest. "
++            raise TransferUnavailable("Android backup transfer unavailable on this guest. "
+                           "Uncheck Save login info to continue without saving.")
+     finally:
+         await android.shell("bmgr enable false")
+@@ -138,8 +142,8 @@ async def archive(raw):
+ 
+ 
+ async def restore(registry, token):
+-    raw = await asyncio.to_thread(load, registry, token)
+     await check_transport()
++    raw = await asyncio.to_thread(load, registry, token)
+     if raw is not None:
+         await transfer(raw)
+     # Check again after a potentially slow restore and before opening the display.
+diff --git a/station.py b/station.py
+index 35962d8fb9388fd78afaddee11f3bf14374aa358..03964fbddb145276f8cc439e0021a7c9b999d045 100644
+--- a/station.py
++++ b/station.py
+@@ -656,6 +656,19 @@ async def fresh_session(ws, *, remote=False):
+         audio_phase = "waiting"
+ 
+ 
++async def offer_temporary_session(ws, token):
++    await ws.send_json({"profileUnavailable": True,
++                        "stage": "Saving is unavailable. Continue without a profile?"})
++    try:
++        msg = await ws.receive(timeout=60)
++    except TimeoutError:
++        raise Problem("Profile choice timed out. Connect without saving.") from None
++    if msg.type != WSMsgType.TEXT or msg.json() != {"type": "temporary"}:
++        raise Problem("Profile unavailable. No login was restored or saved.")
++    # Approval may have expired or been revoked while the prompt was open.
++    profiles.status(ACCESS, token)
++
++
+ async def _fresh_session(ws, *, remote):
+     await ws.send_json({"stage": "Starting a fresh Android device"})
+     try:
+@@ -688,7 +701,14 @@ async def _fresh_session(ws, *, remote):
+             token = ws.get(PROFILE_TOKEN) if remote else None
+             if token:
+                 await ws.send_json({"stage": "Checking saved QSO One profile"})
+-                await race(profiles.restore(ACCESS, token), monitor())
++                try:
++                    await race(profiles.restore(ACCESS, token), monitor())
++                except profiles.TransferUnavailable:
++                    # Only before restore starts. Never continue from a partial restore.
++                    logging.warning("Android LocalTransport directory unavailable at preflight")
++                    await race(offer_temporary_session(ws, token), monitor())
++                    token = None
++                    del ws[PROFILE_TOKEN]
+             await race(display(ws), monitor())
+             if token and ws.get(SAVE_REQUESTED):
+                 try:
+diff --git a/test_profiles.py b/test_profiles.py
+index 6e2fa2277431dccdf1cb62887a7716c738fd5424..e268b7a47bb5458ac1f8892934c187f5cdd1dbe3 100644
+--- a/test_profiles.py
++++ b/test_profiles.py
+@@ -90,6 +90,39 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
+                 self.assertEqual(capture.await_count, int(opt_in and disconnect))
+                 writer.close.assert_called_once()
+ 
++    async def test_preflight_fallback(self):
++        for accept in [True, False]:
++            reader = asyncio.StreamReader()
++            writer = MagicMock(spec=asyncio.StreamWriter)
++            class Socket(dict):
++                send_json = AsyncMock()
++                async def receive(self, timeout=None):
++                    if not any(c.args[0].get("profileUnavailable")
++                               for c in self.send_json.await_args_list):
++                        await asyncio.Future()
++                    msg = MagicMock(type=station.WSMsgType.TEXT)
++                    msg.json.return_value = {"type": "temporary" if accept else "stop"}
++                    return msg
++            ws = Socket({station.PROFILE_TOKEN: self.token, station.SAVE_REQUESTED: True})
++            reader.feed_data(b"READY\n")
++            with (patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)) as lease,
++                  patch.object(station, "ACCESS", self.store),
++                  patch.object(station, "screen_loop") as display,
++                  patch.object(profiles, "check_transport", side_effect=profiles.TransferUnavailable),
++                  patch.object(profiles, "load") as load,
++                  patch.object(profiles, "capture") as save):
++                if accept:
++                    await station.fresh_session(ws, remote=True)
++                    self.assertNotIn(station.PROFILE_TOKEN, ws)
++                else:
++                    with self.assertRaises(android.Problem):
++                        await station.fresh_session(ws, remote=True)
++                lease.assert_awaited_once()
++                self.assertEqual(display.await_count, int(accept))
++                load.assert_not_called()
++                save.assert_not_awaited()
++                writer.close.assert_called_once()
++
+     async def test_simulated_two_guest_round_trip(self):
+         data = b"synthetic backup"
+         archive = [data]
+diff --git a/web/access.js b/web/access.js
+index 9a1a41102b2d58458696f25f941bcd7a8e5bede5..3037ecf782cfa0b20dfa76de3ffd83cef7c386ed 100644
+--- a/web/access.js
++++ b/web/access.js
+@@ -5,6 +5,15 @@ window.stationAccess = function (connect) {
+   const main = get("connect"), forget = get("forget-browser");
+   const input = get("callsign"), intro = get("intro"), panel = get("contacts");
+   let status, timer, code, working = false;
++  let unavailable = false;
++  window.profileUnavailable = () => {
++    unavailable = true;
++    const box = get("save-login");
++    if (box) {
++      box.checked = false;
++      box.disabled = true;
++    }
++  };
+ 
+   function add(tag, text, parent = panel) {
+     const node = document.createElement(tag);
+@@ -71,7 +80,8 @@ window.stationAccess = function (connect) {
+       get("profiles").hidden = !data.profiles;
+       if (!data.profiles || previous !== "approved") box.checked = false;
+       get("delete-profile").hidden = !data.saved;
+-      get("profile-state").textContent = data.saved ? "Saved profile available on this browser" : "";
++      get("profile-state").textContent = unavailable ?
++        "Saving unavailable. Reload to retry. Existing backups are unchanged." : data.saved ? "Saved profile available on this browser" : "";
+     }
+     status = data.status;
+     const pending = status === "pending", fresh = status === "new";
+@@ -137,7 +147,7 @@ window.stationAccess = function (connect) {
+         intro.textContent = "Allow cookies for this station and try again.";
+       if (action === "connect" && status === "approved") {
+         const box = get("save-login");
+-        const useProfile = !!(data.profiles && box?.checked);
++        const useProfile = !!(data.profiles && !unavailable && box?.checked);
+         if (box) box.checked = false;
+         connect(mic, useProfile);
+         mic = null;
+diff --git a/web/app.js b/web/app.js
+index aed8607bb6b999a40401f2d73783cf48541a5617..91c85f573fd22eb96d49c8d3c344978d6ce4e2e1 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -326,6 +326,16 @@ function startSignal(s) {
+           return;
+         }
+         const m = JSON.parse(e.data);
++        if (m.profileUnavailable && s.useProfile) {
++          window.profileUnavailable?.();
++          if (!window.confirm("This station cannot transfer Android backups. Continue with a fresh QSO One session? Nothing will be restored or saved.")) {
++            return stop(s, "Connection cancelled. Saved profiles are unchanged.");
++          }
++          s.useProfile = false;
++          progress(s, "Opening QSO One without saving…", 65);
++          send(s, {type: "temporary"});
++          return;
++        }
+         if (m.display === "png" && tunnel) {
+           s.frames = true;
+           if (m.voice) window.startVoice(s, m.voice);
+diff --git a/web/sw.js b/web/sw.js
+index 63b6f14aa1ef6d4fd9abc3a2d670cc9be1295112..3fff1132cfd2250276375006c05043cf49c5b631 100644
+--- a/web/sw.js
++++ b/web/sw.js
+@@ -12,7 +12,7 @@ const shell = [
+     "/192.png",
+     "/512.png",
+   ],
+-  version = "relay-static-11";
++  version = "relay-static-12";
+ self.oninstall = (e) =>
+   e.waitUntil(caches.open(version).then((cache) => cache.addAll(shell)));
+ self.onactivate = (e) =>

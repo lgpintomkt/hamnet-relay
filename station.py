@@ -656,6 +656,19 @@ async def fresh_session(ws, *, remote=False):
         audio_phase = "waiting"
 
 
+async def offer_temporary_session(ws, token):
+    await ws.send_json({"profileUnavailable": True,
+                        "stage": "Saving is unavailable. Continue without a profile?"})
+    try:
+        msg = await ws.receive(timeout=60)
+    except TimeoutError:
+        raise Problem("Profile choice timed out. Connect without saving.") from None
+    if msg.type != WSMsgType.TEXT or msg.json() != {"type": "temporary"}:
+        raise Problem("Profile unavailable. No login was restored or saved.")
+    # Approval may have expired or been revoked while the prompt was open.
+    profiles.status(ACCESS, token)
+
+
 async def _fresh_session(ws, *, remote):
     await ws.send_json({"stage": "Starting a fresh Android device"})
     try:
@@ -688,7 +701,14 @@ async def _fresh_session(ws, *, remote):
             token = ws.get(PROFILE_TOKEN) if remote else None
             if token:
                 await ws.send_json({"stage": "Checking saved QSO One profile"})
-                await race(profiles.restore(ACCESS, token), monitor())
+                try:
+                    await race(profiles.restore(ACCESS, token), monitor())
+                except profiles.TransferUnavailable:
+                    # Only before restore starts. Never continue from a partial restore.
+                    logging.warning("Android LocalTransport directory unavailable at preflight")
+                    await race(offer_temporary_session(ws, token), monitor())
+                    token = None
+                    del ws[PROFILE_TOKEN]
             await race(display(ws), monitor())
             if token and ws.get(SAVE_REQUESTED):
                 try:
