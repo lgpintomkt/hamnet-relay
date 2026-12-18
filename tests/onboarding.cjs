@@ -6,7 +6,7 @@ test("onboarding choices require licence confirmation and consumed once", () => 
   const app = fs.readFileSync("web/app.js", "utf8");
   const nodes = {"#setup-options": {hidden:false}, "#licensed": {}, "#include-diag": {}};
   const query = vm.runInNewContext(app.slice(app.indexOf("function onboardingQuery()"),
-    app.indexOf("function startSignal(s)")) + "onboardingQuery", {$: id => nodes[id]});
+    app.indexOf("function startSignal(s, code)")) + "onboardingQuery", {$: id => nodes[id]});
   for (const [yes, privacy, queryString] of [[false,false,""], [true,false,"?setup=exclude"],
       [false,true,""], [true,true,"?setup=include"]]) {
     nodes["#licensed"].checked = yes;
@@ -15,49 +15,59 @@ test("onboarding choices require licence confirmation and consumed once", () => 
     assert.equal(query(),"");
   }
 });
-test("approved browser submits only the opt-in flag on the websocket", () => {
+test("OTP goes in the first websocket frame, never in the URL or manual flow", () => {
   const app = fs.readFileSync("web/app.js", "utf8");
   const nodes = {"#setup-options": {}, "#licensed": {checked:true}, "#include-diag": {},
-    "#auto-use": {checked:true}, "#auto-box": {hidden:false}};
-  const query = vm.runInNewContext(app.slice(app.indexOf("function onboardingQuery()"),
-    app.indexOf("function startSignal(s)")) + "onboardingQuery", {$: id => nodes[id]});
-  assert.equal(query(), "?setup=exclude&login=1");
-  assert.equal(query(), "");
-});
-test("first connect saves once, reconnect reuses the saved login without a password", async () => {
-  const elements = {}, requests = [], calls = [];
-  const get = id => elements[id] ||= {firstChild: {}, replaceChildren() {}, checkValidity:()=>true};
-  let saved = false;
-  const ctx = {
-    window:{}, clearTimeout, setTimeout, $:id=>get(id.slice(1)),
-    document:{getElementById:get, addEventListener(){}, body:{classList:{toggle(){}}}},
-    fetch: async (url, opts) => {
-      if (url === "/access/save-login") {
-        requests.push(JSON.parse(opts.body)); saved = true;
-      }
-      return {ok:true, json:async()=>({enabled:true, status:"approved", callsign:"CT1ABC",
-        station:{}, autoLogin:true, hasLogin:saved})};
-    }
-  };
-  const app = fs.readFileSync("web/app.js","utf8");
-  const query = vm.runInNewContext(app.slice(app.indexOf("function onboardingQuery()"),
-    app.indexOf("function startSignal(s)")) + "onboardingQuery",ctx);
-  vm.runInNewContext(fs.readFileSync("web/access.js","utf8"),ctx);
-  ctx.window.stationAccess(()=>calls.push(query()));
-  await new Promise(setImmediate);
-  for (let i=0; i<2; ++i) {
-    get("licensed").checked=true;
-    get("licensed").onchange();
-    get("auto-use").checked=true;
-    get("auto-use").onchange();
-    assert.equal(get("auto-fields").hidden, i===1);
-    if (!i) {
-      get("qso-email").value="test@example.invalid";
-      get("qso-pass").value="test word";
-    }
-    await get("connect").onclick();
-    assert.equal(get("qso-pass").value,"");
+    "#auto-use": {checked:true}, "#qso-otp": {value:"123456"}};
+  const calls = [];
+  class WebSocket {
+    constructor(url) { this.url=url; }
+    send(text) { calls.push(text); }
   }
-  assert.equal(requests.length,1);
-  assert.deepEqual(calls, ["?setup=exclude&login=1","?setup=exclude&login=1"]);
+  const start = vm.runInNewContext(app.slice(app.indexOf("function onboardingQuery()"),
+    app.indexOf("function connect(mic")) + "startSignal", {$: id => nodes[id], WebSocket,
+      location:{host:"test", protocol:"http:"}, valid:()=>true});
+  const session={};
+  start(session,"123456");
+  assert.equal(session.ws.url,"ws://test/otp-session?setup=exclude");
+  assert.equal(nodes["#qso-otp"].value,"");
+  session.ws.onopen();
+  assert.deepEqual(calls,["123456"]);
+  start(session,null);
+  assert.equal(session.ws.url,"ws://test/session");
+});
+test("approved access offers enrollment, gates OTP and preserves manual access", async () => {
+  const elements = {}, calls = [];
+  const get = id => elements[id] ||= {firstChild: {}, replaceChildren() {}, focus(){}};
+  const state = {enabled:true,status:"approved",callsign:"CT1ABC",station:{}, autoLogin:true,
+                 browserRef:"abcd",hasLogin:false,requireOtp:false};
+  const ctx = {window:{},clearTimeout,setTimeout,
+    document:{getElementById:get,addEventListener(){},body:{classList:{toggle(){}}}},
+    fetch: async url=>{assert.equal(url,"/access");return {ok:true,json:async()=>state};}};
+  vm.runInNewContext(fs.readFileSync("web/access.js","utf8"),ctx);
+  ctx.window.stationAccess((...args)=>calls.push(args));
+  await new Promise(setImmediate);
+  assert.equal(get("enroll-help").hidden,false);
+  assert.equal(get("manual-warning").hidden,false);
+  assert.equal(get("auto-use").disabled,true);
+  await get("connect").onclick();
+  assert.equal(calls.length,1);
+  state.hasLogin=state.requireOtp=true;
+  await ctx.window.refreshAccess();
+  await get("connect").onclick();
+  assert.equal(calls.length,1);
+  get("licensed").checked=true;
+  get("licensed").onchange();
+  get("auto-use").checked=true;
+  get("auto-use").onchange();
+  assert.equal(get("auto-fields").hidden,false);
+  get("qso-otp").value="12";
+  await get("connect").onclick();
+  assert.equal(calls.length,1);
+  get("qso-otp").value="001234";
+  await get("connect").onclick();
+  assert.equal(calls[1][2],"001234");
+  state.requireOtp=state.hasLogin=false;
+  await get("connect").onclick();
+  assert.equal(calls.length,2);
 });

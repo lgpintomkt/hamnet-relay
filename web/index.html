@@ -173,25 +173,30 @@
           <div id="auto-box" hidden>
             <label>
               <input id="auto-use" type="checkbox" autocomplete="off" disabled>
-              <span id="auto-caption">Save login info and sign in</span>
+              <span id="auto-caption">Use automatic login</span>
             </label>
-            <div id="auto-fields" hidden>
-              <label for="qso-email">QSO One email</label>
-              <input id="qso-email" type="email" maxlength="128" autocomplete="off" spellcheck="false">
-              <label for="qso-pass">QSO One password</label>
-              <input id="qso-pass" type="password" maxlength="128" autocomplete="off">
+            <div id="enroll-help" hidden>
+              <strong>Set up automatic login</strong>
+              <small>Use the normal Internet, preferably on a desktop computer. Ask the station
+                for your offline enrollment file using this browser reference.</small>
+              <code id="browser-ref"></code>
+              <small>Verify the file with the station, open it locally, then email only the encrypted
+                .webdv reply over ordinary Internet. Never use HAMNET, Winlink RF or radio for the files.
+                Reload here after approval. Old HTTP logins are disabled. Delete any old login before enrolling.</small>
             </div>
-            <small>Test accounts only. HTTP exposes credentials and cookies in transit.</small>
-            <details>
-              <summary>How saved login works</summary>
-              <small>Connect saves your details before sign-in. The station encrypts them using
-                a key derived from this browser’s approval cookie. The station can read them during
-                sign-in. Anyone with the cookie could use the account. Delete saved login to remove it.</small>
-            </details>
+            <div id="auto-fields" hidden>
+              <label for="qso-otp">WebDV authenticator code</label>
+              <input id="qso-otp" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+                     placeholder="000000" autocomplete="off" spellcheck="false">
+              <small>Use a fresh code for each connection. This HTTP session can be intercepted.
+                Only continue if you trust this station and network.</small>
+            </div>
             <button type="button" id="remove-login" hidden>Delete saved login</button>
           </div>
           <div id="setup-hint" role="status">Leave both unchecked to answer in QSO One.</div>
         </section>
+        <p id="manual-warning" hidden>Manual login sends your keystrokes, including passwords,
+          over unencrypted HTTP. Anyone monitoring the connection could read them.</p>
         <button id="connect" class="primary">
           Reconnect <svg><use href="#arrow" /></svg>
         </button>

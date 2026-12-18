@@ -1,4 +1,4 @@
-"""Opt-in, single-browser QSO One backups and separately encrypted sign-in records."""
+"""Opt-in, single-browser QSO One backups."""
 import asyncio
 import hmac
 import shutil
@@ -147,43 +147,3 @@ async def finish(registry, token, fingerprint, reader, writer):
         await asyncio.to_thread(prune, registry, token, generation, failed=True)
         raise
     await asyncio.to_thread(prune, registry, token, generation)
-
-
-def login(registry, token, action, data=None):
-    """Only Android sign-in consumes decrypted records. Never serialize them to HTTP."""
-    import json
-    import re
-    from cryptography.exceptions import InvalidTag
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    owner = access.digest(token)
-    with registry.transaction() as db:
-        approved(db, registry, token)
-        if action == "delete":
-            db.execute("DELETE FROM qso_login WHERE owner=?", (owner,))
-            return
-        if action == "status":
-            return bool(db.execute("SELECT 1 FROM qso_login WHERE owner=?", (owner,)).fetchone())
-        box = AESGCM(hmac.digest(token.encode(), b"Relay QSO login v1", "sha256"))
-        if action == "save":
-            if not isinstance(data, dict):
-                raise ValueError()
-            email, password = data.get("email"), data.get("password")
-            if (not all(isinstance(s, str) and re.fullmatch(r"[ -~]{1,128}", s)
-                        and s.count("%s") < 8 for s in (email, password))
-                    or not re.fullmatch(r"[^ @]+@[^ @]+", email)):
-                raise ValueError()
-            nonce = os.urandom(12)
-            raw = json.dumps([email, password]).encode()
-            sealed = nonce + box.encrypt(nonce, raw, owner.encode())
-            db.execute("INSERT OR REPLACE INTO qso_login VALUES (?,?)", (owner, sealed))
-            return
-        if action != "read":
-            raise ValueError()
-        row = db.execute("SELECT sealed FROM qso_login WHERE owner=?", (owner,)).fetchone()
-        if row:
-            sealed = row[0]
-            try:
-                return json.loads(box.decrypt(sealed[:12], sealed[12:], owner.encode()))
-            except (ValueError, InvalidTag):
-                pass
-        raise Problem("Saved sign-in unavailable.")

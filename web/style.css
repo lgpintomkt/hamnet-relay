@@ -604,7 +604,10 @@ main meter { width: 90%; height: 24px; }
 #setup-hint { color: var(--mint); }
 main:has(#setup-options:not([hidden])) .art { width: min(65vw, 360px, 42vh); }
 #auto-box { border-top: 1px solid var(--line); padding-bottom: 10px; }
-#auto-box summary { cursor: pointer; color: var(--mint); font-size: 14px; margin: 8px 0; }
+#browser-ref { display:block; margin:10px 0; color:var(--mint); user-select:all; font-size:17px; }
+#manual-warning { text-align:left; color:#ffcb87; font-size:14px; line-height:1.45; }
+#qso-otp { text-align:center; letter-spacing:.35em; }
+#remove-login { margin-top:10px; font-size:13px; }
 #setup-options #auto-fields label { padding: 4px 0; font-size: 14px; }
 #setup-options #auto-fields input {
   width: 100%; height: 42px; margin-bottom: 8px; padding: 8px;

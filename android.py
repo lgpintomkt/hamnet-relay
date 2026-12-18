@@ -205,12 +205,15 @@ def target(node):
     return (x + r) // 2, (y + b) // 2
 
 
-async def login_screen():
-    xml = await shell("""umask 077
+async def form_xml():
+    return await shell("""umask 077
 f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
 uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """, 6)
-    return login_form(xml)
+
+
+async def login_screen():
+    return login_form(await form_xml())
 
 
 async def verify_focus():
@@ -223,8 +226,7 @@ async def sign_in(load, keyboard, notify):
     form = await login_screen()
     if not form:
         # Unknown prompt or different app version. No credentials loaded.
-        await notify("Please complete QSO One setup manually")
-        return
+        raise Problem("Unexpected login screen")
     await notify("Signing in to QSO One")
     for index in (0, 1):
         field = form[index]
@@ -251,4 +253,22 @@ async def sign_in(load, keyboard, notify):
     x, y = target(form[2])
     await verify_focus()
     await shell(f"input tap {x} {y}", 3)
-    await notify("Sign-in submitted. Check the result in QSO One.")
+    await notify("Waiting for the QSO One login form to close")
+    # Keep display and controls disconnected until two consecutive clean snapshots.
+    # This detects form dismissal, not server-side authentication success.
+    clean = 0
+    for _ in range(5):
+        await a.sleep(.55)
+        tree = ET.fromstring(await form_xml())
+        await verify_focus()
+        nodes = [n for n in tree.iter("node") if n.get("package") == PKG]
+        if (not nodes or any(n.get("password") == "true" or
+                n.get("class", "").endswith("EditText") or
+                (n.get("text") or n.get("content-desc")) in {"Show password", "Sign in to your account"}
+                for n in nodes)):
+            clean = 0
+            continue
+        clean += 1
+        if clean == 2:
+            return
+    raise Problem("Sign-in not confirmed")
