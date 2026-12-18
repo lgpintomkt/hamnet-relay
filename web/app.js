@@ -62,6 +62,7 @@ function stop(s, msg = "") {
   frames.hidden = true;
   frames.width = 0;
   $("#play").hidden = true;
+  $("#cancel").hidden = false;
   $("#approval").hidden = true;
   clearTimeout(s.timeout);
   clearTimeout(s.lost);
@@ -111,7 +112,7 @@ $("#volume").oninput();
 async function drawScreen(s, blob) {
   const bitmap = await createImageBitmap(blob);
   try {
-    if (!valid(s)) return;
+    if (!valid(s) || s.saving) return;
     if (frames.width !== bitmap.width || frames.height !== bitmap.height) {
       frames.width = bitmap.width;
       frames.height = bitmap.height;
@@ -310,7 +311,7 @@ function startSignal(s) {
   const ws = (s.ws = new WebSocket(
     (location.protocol === "https:" ? "wss://" : "ws://") +
       location.host +
-      "/session",
+      (s.useProfile ? "/profile-session" : "/session"),
   ));
   ws.onclose = () =>
     stop(s, "Connection lost. Check the station and try again.");
@@ -319,6 +320,7 @@ function startSignal(s) {
     queue = queue
       .then(async () => {
         if (!valid(s)) return;
+        if (s.saving && typeof e.data !== "string") return;
         if (s.frames && typeof e.data !== "string") {
           await drawScreen(s, e.data);
           return;
@@ -334,9 +336,14 @@ function startSignal(s) {
           }
           send(s, { type: "frame" });
         }
-        if (m.unchanged && s.frames) send(s, { type: "frame" });
+        if (m.unchanged && s.frames && !s.saving) send(s, { type: "frame" });
         if (m.keyboardOK === false) notice("Android could not enter that key or text.");
         if (m.pointerOK === false) notice("Tap failed. Try again.");
+        if (m.saved === true) {
+          stop(s);
+          $("#intro").textContent = "Profile saved on the station.";
+          return;
+        }
         if (m.error) throw Error(m.error);
         if (m.approval) {
           $("#code").textContent = m.approval;
@@ -353,9 +360,9 @@ function startSignal(s) {
       .catch((e) => stop(s, e.message));
   };
 }
-function connect(mic) {
+function connect(mic, useProfile = false) {
   if (current) return mic?.cancel?.();
-  const s = (current = { progress: 0, candidates: [], keys: new Set() });
+  const s = (current = { useProfile: useProfile === true, progress: 0, candidates: [], keys: new Set() });
   if (mic?.cancel) s.joinMic = mic;
   $("#error").textContent = "";
   $("#idle").hidden = true;
@@ -374,7 +381,25 @@ function connect(mic) {
   }
 }
 $("#connect").onclick = connect;
-$("#end").onclick = $("#cancel").onclick = () => stop(current);
+$("#cancel").onclick = () => stop(current);
+$("#end").onclick = () => {
+  const s = current;
+  if (!s?.useProfile || !s.active) return stop(s);
+  mute(s);
+  s.voice?.close();
+  s.saving = true;
+  s.active = false;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  document.body.classList.remove("connected");
+  document.body.classList.add("waiting");
+  $("#cancel").hidden = true;
+  $("#live").hidden = true;
+  $("#loading").hidden = false;
+  $("#idle").hidden = true;
+  progress(s, "Saving your profile… Keep this tab open.", 95);
+  s.timeout = setTimeout(() => stop(s, "Save confirmation timed out."), 225000);
+  send(s, {type: "stop", save: true});
+};
 $("#back").onclick = () => send(current, { type: "back" });
 $("#full").onclick = async () => {
   try {

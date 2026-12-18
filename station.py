@@ -14,6 +14,7 @@ from pathlib import Path
 from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
 
 import access
+import profiles
 import android
 from android import Problem
 
@@ -267,6 +268,9 @@ async def signal_loop(ws):
 # fixed-size audio frames, never SDP, ICE candidates or arbitrary control.
 bridge = None
 voice = None
+PROFILE_TOKEN = web.ResponseKey("profile_token", str) if hasattr(web, "ResponseKey") else "profile_token"
+SAVE_REQUESTED = web.ResponseKey("save_requested", bool) if hasattr(web, "ResponseKey") else "save_requested"
+SAVE_ENABLED = os.getenv("RELAY_PROFILES") == "1"
 AUTO_AUDIO = os.getenv("RELAY_AUTO_AUDIO") == "1"
 DISPLAY = os.getenv("RELAY_DISPLAY", "png")
 # Width, JPEG quality, max active FPS, target image payload bytes/second.
@@ -507,6 +511,8 @@ async def screen_loop(ws):
     async def notify(text):
         await ws.send_json({"stage": text})
 
+    if os.getenv("RELAY_NOTIFICATIONS") == "1":
+        await android.shell("pm grant com.qsoone.qso_one android.permission.POST_NOTIFICATIONS")
     await a.wait_for(android.prepare(notify), 60)
     if os.getenv("RELAY_FAST_UI") == "1":
         try:
@@ -612,6 +618,8 @@ async def screen_commands(ws, touch):
             data = message.json()
             kind = data.get("type")
             if kind == "stop":
+                if data.get("save") is True:
+                    ws[SAVE_REQUESTED] = True
                 return
             if kind == "frame":
                 frame_requested.set()
@@ -677,7 +685,18 @@ async def _fresh_session(ws, *, remote):
             await a.gather(browser, startup, return_exceptions=True)
         if browser.cancelled() and startup.result():
             display = screen_loop if remote else signal_loop
+            token = ws.get(PROFILE_TOKEN) if remote else None
+            if token:
+                await ws.send_json({"stage": "Checking saved QSO One profile"})
+                await race(profiles.restore(ACCESS, token), monitor())
             await race(display(ws), monitor())
+            if token and ws.get(SAVE_REQUESTED):
+                try:
+                    await race(profiles.capture(ACCESS, token), monitor())
+                except Exception as exc:
+                    logging.warning("Profile save failed (%s)", type(exc).__name__)
+                    raise Problem("Profile save failed. Previous backup unchanged. Check station support.") from None
+                await ws.send_json({"saved": True})
     finally:
         writer.close()
         await writer.wait_closed()
@@ -745,9 +764,20 @@ async def browser_access(req):
         raise web.HTTPForbidden()
     token = req.cookies.get(access.COOKIE, "")
     if req.method == "GET":
-        return web.json_response({"enabled": True, **ACCESS.public, **ACCESS.state(token)})
+        state = ACCESS.state(token)
+        if SAVE_ENABLED and ACCESS.remember and state["status"] == "approved":
+            state["profiles"] = True
+            state["saved"] = profiles.status(ACCESS, token)
+        return web.json_response({"enabled": True, **ACCESS.public, **state})
     if req.headers.get("Origin") != "http://" + req.host or req.content_type != "application/json":
         raise web.HTTPForbidden()
+    if req.path == "/access/delete-profile":
+        if not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
+            raise web.HTTPForbidden()
+        if busy.locked():
+            return web.json_response({"error": "Delete when the station is idle."}, status=400)
+        profiles.status(ACCESS, token, delete=True)
+        return web.json_response({"saved": False})
     if req.path == "/access/forget":
         ACCESS.forget(token)
         response = web.json_response({"status": "new"})
@@ -767,6 +797,9 @@ async def browser_access(req):
 async def station(request):
     origin = request.headers.get("Origin", "")
     remote = via_tunnel(request)
+    if request.path == "/profile-session" and not (
+            remote and SAVE_ENABLED and ACCESS and ACCESS.remember):
+        raise web.HTTPForbidden()
     allowed = tunnel_origins() if remote else ORIGINS
     if origin not in allowed or origin.split("://")[-1] != request.host:
         raise web.HTTPForbidden()
@@ -790,6 +823,10 @@ async def station(request):
                     state = ACCESS.state(request.cookies.get(access.COOKIE, ""), consume=True)
                     if state["status"] != "approved":
                         raise Problem("Request approval before connecting.")
+                    if request.path == "/profile-session":
+                        if not SAVE_ENABLED or not ACCESS.remember:
+                            raise Problem("Profile saving unavailable.")
+                        ws[PROFILE_TOKEN] = request.cookies[access.COOKIE]
                     await fresh_session(ws, remote=True)
                 else:
                     await fresh_session(ws)
@@ -864,6 +901,8 @@ def build():
     app.router.add_get("/audio-status", audio_status)
     app.router.add_get("/bridge", station_bridge)
     app.router.add_get("/voice", operator_voice)
+    app.router.add_post("/access/delete-profile", browser_access)
+    app.router.add_get("/profile-session", station)
     app.router.add_get("/session", station)
     app.router.add_static("/", ROOT)
     return app
