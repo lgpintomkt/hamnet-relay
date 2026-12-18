@@ -5,6 +5,15 @@ window.stationAccess = function (connect) {
   const main = get("connect"), forget = get("forget-browser");
   const input = get("callsign"), intro = get("intro"), panel = get("contacts");
   let status, timer, code, working = false;
+  let unavailable = false;
+  window.profileUnavailable = () => {
+    unavailable = true;
+    const box = get("save-login");
+    if (box) {
+      box.checked = false;
+      box.disabled = true;
+    }
+  };
 
   function add(tag, text, parent = panel) {
     const node = document.createElement(tag);
@@ -71,7 +80,8 @@ window.stationAccess = function (connect) {
       get("profiles").hidden = !data.profiles;
       if (!data.profiles || previous !== "approved") box.checked = false;
       get("delete-profile").hidden = !data.saved;
-      get("profile-state").textContent = data.saved ? "Saved profile available on this browser" : "";
+      get("profile-state").textContent = unavailable ?
+        "Saving unavailable. Reload to retry. Existing backups are unchanged." : data.saved ? "Saved profile available on this browser" : "";
     }
     status = data.status;
     const pending = status === "pending", fresh = status === "new";
@@ -137,7 +147,7 @@ window.stationAccess = function (connect) {
         intro.textContent = "Allow cookies for this station and try again.";
       if (action === "connect" && status === "approved") {
         const box = get("save-login");
-        const useProfile = !!(data.profiles && box?.checked);
+        const useProfile = !!(data.profiles && !unavailable && box?.checked);
         if (box) box.checked = false;
         connect(mic, useProfile);
         mic = null;

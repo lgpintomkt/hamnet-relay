@@ -326,6 +326,16 @@ function startSignal(s) {
           return;
         }
         const m = JSON.parse(e.data);
+        if (m.profileUnavailable && s.useProfile) {
+          window.profileUnavailable?.();
+          if (!window.confirm("This station cannot transfer Android backups. Continue with a fresh QSO One session? Nothing will be restored or saved.")) {
+            return stop(s, "Connection cancelled. Saved profiles are unchanged.");
+          }
+          s.useProfile = false;
+          progress(s, "Opening QSO One without saving…", 65);
+          send(s, {type: "temporary"});
+          return;
+        }
         if (m.display === "png" && tunnel) {
           s.frames = true;
           if (m.voice) window.startVoice(s, m.voice);

@@ -90,6 +90,39 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(capture.await_count, int(opt_in and disconnect))
                 writer.close.assert_called_once()
 
+    async def test_preflight_fallback(self):
+        for accept in [True, False]:
+            reader = asyncio.StreamReader()
+            writer = MagicMock(spec=asyncio.StreamWriter)
+            class Socket(dict):
+                send_json = AsyncMock()
+                async def receive(self, timeout=None):
+                    if not any(c.args[0].get("profileUnavailable")
+                               for c in self.send_json.await_args_list):
+                        await asyncio.Future()
+                    msg = MagicMock(type=station.WSMsgType.TEXT)
+                    msg.json.return_value = {"type": "temporary" if accept else "stop"}
+                    return msg
+            ws = Socket({station.PROFILE_TOKEN: self.token, station.SAVE_REQUESTED: True})
+            reader.feed_data(b"READY\n")
+            with (patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)) as lease,
+                  patch.object(station, "ACCESS", self.store),
+                  patch.object(station, "screen_loop") as display,
+                  patch.object(profiles, "check_transport", side_effect=profiles.TransferUnavailable),
+                  patch.object(profiles, "load") as load,
+                  patch.object(profiles, "capture") as save):
+                if accept:
+                    await station.fresh_session(ws, remote=True)
+                    self.assertNotIn(station.PROFILE_TOKEN, ws)
+                else:
+                    with self.assertRaises(android.Problem):
+                        await station.fresh_session(ws, remote=True)
+                lease.assert_awaited_once()
+                self.assertEqual(display.await_count, int(accept))
+                load.assert_not_called()
+                save.assert_not_awaited()
+                writer.close.assert_called_once()
+
     async def test_simulated_two_guest_round_trip(self):
         data = b"synthetic backup"
         archive = [data]

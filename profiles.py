@@ -83,6 +83,10 @@ async def backup(package):
         raise Problem("Android did not confirm the requested local backup.")
 
 
+class TransferUnavailable(Problem):
+    """The clean guest failed preflight before any profile was applied."""
+
+
 async def check_transport():
     await local()
     # Do not let an operator sign in expecting persistence on an unsupported image.
@@ -93,7 +97,7 @@ async def check_transport():
         result = await android.shell(f"test -r {directory} && test -w {directory} && "
                                      f"test -x {directory} && echo READY")
         if result != "READY":
-            raise Problem("Android backup transfer unavailable on this guest. "
+            raise TransferUnavailable("Android backup transfer unavailable on this guest. "
                           "Uncheck Save login info to continue without saving.")
     finally:
         await android.shell("bmgr enable false")
@@ -138,8 +142,8 @@ async def archive(raw):
 
 
 async def restore(registry, token):
-    raw = await asyncio.to_thread(load, registry, token)
     await check_transport()
+    raw = await asyncio.to_thread(load, registry, token)
     if raw is not None:
         await transfer(raw)
     # Check again after a potentially slow restore and before opening the display.
