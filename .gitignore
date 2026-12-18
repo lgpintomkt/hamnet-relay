@@ -12,6 +12,7 @@
 *.log
 *.zip
 *.sock
+*.patch
 __pycache__/
 .venv/
 .ruff_cache/
