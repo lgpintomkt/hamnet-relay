@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import select
+import signal
 import socketserver
 import subprocess
 import time
@@ -65,16 +66,87 @@ def ready(cid, device, apk=None):
         return False
 
 
+class GuestServer(socketserver.UnixStreamServer):
+    """The synchronous server runs idle work and leases on the same thread."""
+
+    prewarm = False
+    standby = None
+    prepared = False
+    retry_at = 0
+    poll_at = 0
+
+    def service_actions(self):
+        # Called between requests, never while a lease owns the guest.
+        now = time.monotonic()
+        if not self.prewarm or self.prepared or now < max(self.retry_at, self.poll_at):
+            return
+        try:
+            if self.standby is None:
+                discard()
+                self.started = now
+                self.standby = launch(self.image, self.apk)
+                self.deadline = time.monotonic() + 180
+                print("Preparing clean Android standby", flush=True)
+            elif now >= self.deadline:
+                raise TimeoutError("Standby boot timed out")
+            elif ready(self.standby, self.device, self.apk):
+                self.prepared = True
+                print(f"Android standby ready in {time.monotonic() - self.started:.1f}s", flush=True)
+            self.poll_at = time.monotonic() + 1
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            self.standby = None
+            self.prepared = False
+            self.retry_at = time.monotonic() + 60
+            logging.warning("Standby failed (%s), using on-demand boot", type(exc).__name__)
+            try:
+                discard()
+            except (OSError, subprocess.SubprocessError):
+                logging.exception("Could not clean standby, retrying before any new launch")
+
+    def take_standby(self):
+        # Transfer ownership before checking health. A lease is never returned
+        # to the pool, even when the caller disconnects during validation.
+        cid, prepared = self.standby, self.prepared
+        self.standby, self.prepared, self.poll_at = None, False, 0
+        if cid is None:
+            return None
+        try:
+            # The guest shares the backend's network namespace. A replaced
+            # backend cannot safely talk to a guest from its predecessor.
+            backend = run("compose", "ps", "-q", "backend", timeout=5)
+            network = run("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid, timeout=5)
+            if not backend or network != "container:" + backend:
+                return None
+            if prepared:
+                if not ready(cid, self.device, self.apk):
+                    return None
+                return cid, True
+            if time.monotonic() < self.deadline:
+                return cid, False
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            logging.warning("Standby unavailable, starting a fresh guest")
+        return None
+
+
 class Lease(socketserver.BaseRequestHandler):
     def handle(self):
         sock = self.request
         if select.select([sock], [], [], 0)[0]:
             return
-        discard()
+        started = time.monotonic()
         try:
             apk = getattr(self.server, "apk", None)
-            cid = launch(self.server.image, apk)
-            deadline = time.monotonic() + 180
+            standby = self.server.take_standby() if getattr(self.server, "prewarm", False) else None
+            if standby:
+                cid, prepared = standby
+                if prepared:
+                    self.serve_guest(sock, started, "standby")
+                    return
+                deadline = self.server.deadline
+            else:
+                discard()
+                cid = launch(self.server.image, apk)
+                deadline = time.monotonic() + 180
             last_step = None
             while time.monotonic() < deadline:
                 if select.select([sock], [], [], 1)[0]:
@@ -88,12 +160,21 @@ class Lease(socketserver.BaseRequestHandler):
                         print("WSL guest stage:", step, flush=True)
                         last_step = step
                 if ready(cid, self.server.device, apk):
-                    sock.sendall(b"READY\n")
-                    sock.recv(1)  # EOF, even if the backend crashed
+                    self.serve_guest(sock, started, "booting" if standby else "cold")
                     return
             logging.error("Disposable Android boot timed out")
         finally:
             discard()
+
+    @staticmethod
+    def serve_guest(sock, started, source):
+        print(f"Guest handoff ({source}) in {time.monotonic() - started:.1f}s", flush=True)
+        sock.sendall(b"READY\n")
+        sock.recv(1)  # EOF, even if the backend crashed
+
+
+def terminate(signum, frame):
+    raise SystemExit(0)
 
 
 if __name__ == "__main__":
@@ -107,7 +188,7 @@ if __name__ == "__main__":
         sys.exit(0)
     image = run("image", "inspect", "-f", "{{.Id}}", os.environ["ANDROID_IMAGE"])
     SOCKET.unlink(missing_ok=True)
-    with socketserver.UnixStreamServer(str(SOCKET), Lease) as server:
+    with GuestServer(str(SOCKET), Lease) as server:
         os.chown(SOCKET, 0, 10001)
         SOCKET.chmod(0o660)
         server.apk = os.environ.get("RELAY_APK")
@@ -121,4 +202,9 @@ if __name__ == "__main__":
         if os.getenv("RELAY_WINLINK") == "1":
             from deploy.mail.gateway import start
             gateway = start()
-        server.serve_forever()
+        server.prewarm = os.getenv("RELAY_PREWARM") == "1"
+        signal.signal(signal.SIGTERM, terminate)
+        try:
+            server.serve_forever()
+        finally:
+            discard()

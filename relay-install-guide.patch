@@ -1,0 +1,236 @@
+From 914f78913e9801c6daa0d45d3d324381f25f6442 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Thu, 17 Dec 2026 02:55:51 +0000
+Subject: [PATCH] feat(web): include station exception instructions in install
+ and microphone setup
+
+---
+ test_mic_setup.cjs | 18 ++++++++++++
+ web/index.html     | 12 ++++++++
+ web/install.js     |  8 ++++--
+ web/mic-check.html | 11 +++++---
+ web/mic-check.js   | 68 ++++++++++++++++++++++++++++------------------
+ web/style.css      | 19 +++++++++++++
+ web/sw.js          |  2 ++
+ 7 files changed, 105 insertions(+), 33 deletions(-)
+
+diff --git a/test_mic_setup.cjs b/test_mic_setup.cjs
+index 16032f0..f497091 100644
+--- a/test_mic_setup.cjs
++++ b/test_mic_setup.cjs
+@@ -22,2 +22,20 @@ test("setup uses the station hostname for Firefox and exact origin for Chromium"
+   assert.equal(typeof setup("Firefox/150", true).button.onclick, "function");
+ });
++
++test("setup remains accessible after trust and explains how to undo", () => {
++  const ui = setup("Firefox/150", true);
++  assert.equal(ui["#setup"].hidden, false);
++  assert.equal(ui["#setup"].open, false);
++  assert.match(ui["#undo"].textContent, /remove only/);
++  assert.match(setup("Chrome/140 Edg/140")["#steps"].textContent, /edge:\/\/flags/);
++});
++test("install dialog setup never starts a microphone test", () => {
++  const elements = {};
++  vm.runInNewContext(fs.readFileSync("web/mic-check.js", "utf8"), {
++    document: {currentScript:{hasAttribute: () => true}, querySelector: id => elements[id] ||= {}},
++    location: new URL("http://cr7cke-2.wg.hamnet.cloud/?code=private"),
++    navigator: {userAgent:"Chrome/140"}, window: {},
++  });
++  assert.equal(elements["#setting"].textContent, "http://cr7cke-2.wg.hamnet.cloud");
++  assert.equal(elements.button, undefined);
++});
+diff --git a/web/index.html b/web/index.html
+index 49d0a70..18f8ed9 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -212,4 +212,15 @@
+       <h3 id="add-method"></h3>
+       <p id="add-steps"></p>
++      <details id="setup" hidden>
++        <summary id="guide-label">Browser settings</summary>
++        <h3 id="method"></h3>
++        <p id="caution" hidden>Use a dedicated test profile. Check the station address with the operator first. This exception grants extra browser privileges over unencrypted HTTP. Traffic can be read or changed in transit.</p>
++        <p id="steps"></p>
++        <code id="setting"></code>
++        <p id="apply"></p>
++        <p id="verify"></p>
++        <p id="undo"></p>
++      </details>
++      <p id="install-check"><a href="/mic-check.html" target="_blank" rel="noopener">Check microphone in a new tab</a></p>
+       <div id="desktop-link" hidden>
+         <a id="download-link" class="primary" download="HAMNET Relay.url">Save desktop shortcut</a>
+@@ -218,4 +229,5 @@
+       <p id="add-tip"></p>
+     </dialog>
++    <script src="/mic-check.js" data-install defer></script>
+     <script src="/install.js" defer></script>
+     <script src="/access.js" defer></script>
+diff --git a/web/install.js b/web/install.js
+index ea7866f..631aa9e 100644
+--- a/web/install.js
++++ b/web/install.js
+@@ -29,10 +29,14 @@
+       steps = "Open the browser menu and choose Add to Home screen if available. You can also bookmark this station.";
+     } else if (windows && /Firefox\//.test(ua)) {
+-      method = "Pin in Firefox";
+-      steps = "Select the web apps button in the address bar, then confirm the taskbar pin if asked. If the button is missing, press Ctrl + D to bookmark Relay.";
++      method = "Install with Firefox Web Apps";
++      steps = "In a regular Firefox window, select the Web Apps button in the address bar and confirm pinning. Find Relay in Start or on the taskbar. Requires Firefox 143+ on Windows, or 150+ from the Microsoft Store.";
+     } else if (/Edg\//.test(ua)) {
+       method = "Install in Microsoft Edge";
+       steps = "Open … → More tools → Apps → Install this site as an app. If unavailable, bookmark this station.";
+     }
++    if (/Chrome\//.test(ua) && !/Android|Edg\//.test(ua) && !appleMobile) {
++      method = "Install with Chrome";
++      steps = "Open ⋮ → Cast, save and share → Install page as app, if available. If no install option appears, check the browser settings below and try again after relaunch.";
++    }
+     byId("add-method").textContent = method;
+     byId("add-steps").textContent = steps;
+diff --git a/web/mic-check.html b/web/mic-check.html
+index 9767b20..c1cc398 100644
+--- a/web/mic-check.html
++++ b/web/mic-check.html
+@@ -13,11 +13,14 @@
+     <h1>Mic check</h1>
+     <p id="result" role="status">Speak for five seconds. Audio stays on this device.</p>
+-    <section id="setup" hidden>
+-      <h2 id="method"></h2>
++    <details id="setup" hidden>
++      <summary id="guide-label">Browser settings</summary>
++      <h3 id="method"></h3>
++      <p id="caution" hidden>Use a dedicated test profile. Check the station address with the operator first. This exception grants extra browser privileges over unencrypted HTTP. Traffic can be read or changed in transit.</p>
+       <p id="steps"></p>
+       <code id="setting"></code>
+       <p id="apply"></p>
+-      <p id="caution" hidden>Use a dedicated test profile. The exception lets this HTTP site request microphone access. Anyone able to change traffic could alter the page. Remove the exception after testing.</p>
+-    </section>
++      <p id="verify"></p>
++      <p id="undo"></p>
++    </details>
+     <meter min="0" max="1" value="0" aria-label="Microphone input level"></meter>
+     <p><button class="primary">Test microphone</button></p>
+diff --git a/web/mic-check.js b/web/mic-check.js
+index c6a4211..fed4ca5 100644
+--- a/web/mic-check.js
++++ b/web/mic-check.js
+@@ -1,37 +1,51 @@
+ "use strict";
+ (() => {
+-  const meter = document.querySelector("meter");
+-  const button = document.querySelector("button");
+-  const result = text => { document.querySelector("#result").textContent = text; };
++  const ua = navigator.userAgent;
++  const ios = /iPhone|iPad|iPod/.test(ua) ||
++    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
++  const remote = location.protocol === "http:" &&
++    !["localhost", "127.0.0.1"].includes(location.hostname);
++  const firefox = /Firefox\//.test(ua) && !/Android/.test(ua);
++  const chromium = /Chrome\/|Edg\//.test(ua);
+   const ready = window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
+     window.AudioWorkletNode && window.AudioContext && "audioWorklet" in AudioContext.prototype;
+-  if (!ready) {
+-    const set = (id, value) => { document.querySelector("#" + id).textContent = value; };
+-    document.querySelector("#setup").hidden = false;
+-    button.hidden = meter.hidden = true;
+-    const ua = navigator.userAgent;
+-    const ios = /iPhone|iPad|iPod/.test(ua) ||
+-      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+-    result("Live microphone input is unavailable in this browser configuration.");
+-    if (ios) {
+-      set("method", "iPhone or iPad");
+-      set("steps", "You can still listen and control Android. For live microphone input, try desktop Firefox.");
+-    } else if (!window.isSecureContext && /Firefox\//.test(ua) && !/Android/.test(ua)) {
+-      document.querySelector("#caution").hidden = false;
+-      set("method", "Firefox desktop");
+-      set("steps", "Open about:config in a new tab. Find dom.securecontext.allowlist and add this hostname to the comma-separated list. Keep any existing entries.");
++  const node = id => document.querySelector("#" + id);
++  const set = (id, value) => { node(id).textContent = value; };
++  const inDialog = document.currentScript?.hasAttribute("data-install");
++  const guide = node("setup");
++  guide.hidden = !remote && (inDialog || !!ready);
++  guide.open = !ready && !inDialog;
++  set("guide-label", window.isSecureContext ? "Review browser settings" : "Set up this browser");
++  if (ios) {
++    set("method", "iPhone or iPad");
++    set("steps", "Safari has no equivalent station exception. Adding Relay to the Home Screen does not enable HTTP microphone access.");
++  } else if (remote && (firefox || chromium)) {
++    node("caution").hidden = false;
++    set("method", firefox ? "Firefox desktop" : "Chromium browser");
++    if (firefox) {
++      set("steps", "1. Open a new tab, type about:config and press Enter. Accept the warning.\n2. Search for dom.securecontext.allowlist. Edit the existing string, keeping any other entries. Add a comma if the list already contains a hostname.\n3. Append only this hostname, without http:// or a trailing slash.");
+       set("setting", location.hostname);
+-      set("apply", "Restart Firefox and return to this page using the same hostname.");
+-    } else if (!window.isSecureContext && /Chrome\//.test(ua)) {
+-      document.querySelector("#caution").hidden = false;
+-      set("method", "Chromium browser");
++      set("apply", "4. Save with the checkmark. Restart Firefox and reopen this station using that hostname.");
++      set("undo", "To undo, remove only this hostname from dom.securecontext.allowlist and restart Firefox.");
++    } else {
+       const flags = /Edg\//.test(ua) ? "edge://flags" : "chrome://flags";
+-      set("steps", "If available, open " + flags + "/#unsafely-treat-insecure-origin-as-secure and add only this station origin to the list.");
++      set("steps", "1. In a new tab type " + flags + "/#unsafely-treat-insecure-origin-as-secure\n2. Find “Insecure origins treated as secure”. If missing, this browser may not support the exception.\n3. Keep existing entries and add only this origin, separated by a comma.");
+       set("setting", location.origin);
+-      set("apply", "Enable the setting, relaunch and return to this page. If unavailable, try desktop Firefox.");
+-    } else {
+-      set("method", "Browser support");
+-      set("steps", "Relay needs microphone capture and AudioWorklet. Try an up-to-date desktop Firefox profile with HAMNET access.");
++      set("apply", "4. Choose Enabled and relaunch the browser. Reopen this station.");
++      set("undo", "To undo, remove this origin from the flag. Restore Default if the list is empty, then relaunch.");
+     }
++    set("verify", "5. For voice, open Microphone setup and choose Test microphone. Allow access when asked. For installation, choose Install app in Relay. The browser decides whether to offer installation.");
++  } else {
++    set("method", "Browser support");
++    set("steps", "Relay needs microphone capture and AudioWorklet. Try an up-to-date desktop Firefox profile with HAMNET access.");
++  }
++  if (inDialog) return;
++  const meter = document.querySelector("meter");
++  const button = document.querySelector("button");
++  const result = text => set("result", text);
++  if (!ready) {
++    button.hidden = meter.hidden = true;
++    result(window.isSecureContext ? "The browser trusts this page but an audio feature is missing." :
++      "This browser has not enabled microphone access for this station.");
+     return;
+   }
+diff --git a/web/style.css b/web/style.css
+index b498d9c..025b41a 100644
+--- a/web/style.css
++++ b/web/style.css
+@@ -419,4 +419,23 @@ video,
+   border-radius: 20px;
+ }
++#setup {
++  margin: 18px 0;
++  text-align: left;
++  overflow-wrap: anywhere;
++  font-size: 14px;
++  line-height: 1.55;
++}
++#setup summary, #install-check a { color: var(--mint); cursor: pointer; }
++#setup #steps { white-space: pre-line; }
++#setup p, #add-app #setup p, #add-app #install-check { margin: 12px 0; }
++#setup #setting:not(:empty) {
++  display: block;
++  background: #070f17;
++  padding: 10px;
++  border-radius: 8px;
++  color: var(--mint);
++  user-select: all;
++}
++#setup #caution { color: #ffce95; }
+ #add-app::backdrop {
+   background: rgb(3 9 16 / 80%);
+diff --git a/web/sw.js b/web/sw.js
+index e83980d..63b6f14 100644
+--- a/web/sw.js
++++ b/web/sw.js
+@@ -6,4 +6,6 @@ const shell = [
+     "/voice.js",
+     "/access.js",
++    "/mic-check.js",
++    "/mic-check.html",
+     "/install.js",
+     "/manifest.webmanifest",
+-- 
+2.56.1
+

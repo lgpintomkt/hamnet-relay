@@ -1,0 +1,1038 @@
+From 377f142a445be850f0a237e1b1fd25baddd9c52a Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Thu, 17 Dec 2026 02:16:39 +0000
+Subject: [PATCH] feat(winlink): submit access requests over HAMNET gateways or
+ direct CMS Telnet
+
+---
+ access.py                 |   3 +
+ deploy/mail.yaml          |  23 ++++++
+ deploy/mail/.dockerignore |   4 +
+ deploy/mail/Dockerfile    |  11 +++
+ deploy/mail/alerts.py     | 140 +++++++++++++++++++++++++++++++
+ deploy/mail/gateway.py    |  75 +++++++++++++++++
+ deploy/mail/go.mod        |   5 ++
+ deploy/mail/main.go       | 126 ++++++++++++++++++++++++++++
+ deploy/mail/main_test.go  |  68 +++++++++++++++
+ docs/hamnet-http.md       |   6 +-
+ docs/winlink.md           |  80 ++++++++++++++++++
+ guest_manager.py          |   3 +
+ station.toml.example      |  13 ++-
+ test_access.cjs           |  23 ++++--
+ test_winlink.py           | 168 ++++++++++++++++++++++++++++++++++++++
+ web/access.js             |  41 ++++------
+ wsl.sh                    |  34 +++++++-
+ 17 files changed, 782 insertions(+), 41 deletions(-)
+ create mode 100644 deploy/mail.yaml
+ create mode 100644 deploy/mail/.dockerignore
+ create mode 100644 deploy/mail/Dockerfile
+ create mode 100644 deploy/mail/alerts.py
+ create mode 100644 deploy/mail/gateway.py
+ create mode 100644 deploy/mail/go.mod
+ create mode 100644 deploy/mail/main.go
+ create mode 100644 deploy/mail/main_test.go
+ create mode 100644 docs/winlink.md
+ create mode 100644 test_winlink.py
+
+diff --git a/access.py b/access.py
+index 6dcbc84..4357b66 100644
+--- a/access.py
++++ b/access.py
+@@ -40,4 +40,7 @@ class Registry:
+             config = tomllib.load(file)
+         self.public = {"station": config["station"], "contact": config.get("contact", {})}
++        # Gateways are backend delivery routes, not instructions for applicants.
++        self.public["contact"].get("winlink", {}).pop("gateways", None)
++        self.public["automatic_alerts"] = config.get("notifications", {}).get("enabled") is True
+         settings = config["authorization"]
+         if settings["mode"] != "manual" or settings["require_callsign"] is not True:
+diff --git a/deploy/mail.yaml b/deploy/mail.yaml
+new file mode 100644
+index 0000000..f60e07c
+--- /dev/null
++++ b/deploy/mail.yaml
+@@ -0,0 +1,23 @@
++services:
++  alerts:
++    profiles: [notifications]
++    build: ./deploy/mail
++    network_mode: none
++    read_only: true
++    cap_drop: [ALL]
++    security_opt: ["no-new-privileges:true"]
++    init: true
++    restart: unless-stopped
++    volumes:
++      - authorizations:/requests:ro
++      - ./station.toml:/etc/relay.toml:ro
++      - /run/relay-winlink:/link:ro
++      - /etc/hamnet-relay/winlink:/credentials:ro
++      - winlink_state:/var/lib/relay-mail
++    logging:
++      options:
++        max-size: "2m"
++        max-file: "3"
++volumes:
++  authorizations:
++  winlink_state:
+diff --git a/deploy/mail/.dockerignore b/deploy/mail/.dockerignore
+new file mode 100644
+index 0000000..8a9f09d
+--- /dev/null
++++ b/deploy/mail/.dockerignore
+@@ -0,0 +1,4 @@
++*
++!alerts.py
++!*.go
++!go.mod
+diff --git a/deploy/mail/Dockerfile b/deploy/mail/Dockerfile
+new file mode 100644
+index 0000000..af0e97c
+--- /dev/null
++++ b/deploy/mail/Dockerfile
+@@ -0,0 +1,11 @@
++FROM golang:1.25-bookworm AS build
++WORKDIR /src
++COPY go.mod *.go ./
++RUN go mod tidy && go test -timeout 30s ./... && CGO_ENABLED=0 go build -o /b2send .
++
++FROM python:3.12-slim
++RUN mkdir -p /var/lib/relay-mail && chown 10001:10001 /var/lib/relay-mail
++COPY --from=build /b2send /usr/local/bin/b2send
++COPY alerts.py /alerts.py
++USER 10001:10001
++CMD ["python3", "-u", "/alerts.py", "run"]
+diff --git a/deploy/mail/alerts.py b/deploy/mail/alerts.py
+new file mode 100644
+index 0000000..bc0a307
+--- /dev/null
++++ b/deploy/mail/alerts.py
+@@ -0,0 +1,140 @@
++"""Send approval requests via HAMNET or the selected Winlink CMS route."""
++import base64
++from contextlib import closing
++from datetime import datetime, timezone
++import hashlib
++import ipaddress
++import json
++import logging
++from pathlib import Path
++import re
++import secrets
++import sqlite3
++import subprocess
++import sys
++import time
++import tomllib
++
++CONFIG = Path("/etc/relay.toml")
++REQUESTS = Path("/requests/owned/access.db")
++STATE = Path("/var/lib/relay-mail/sent.db")
++HAMNET = ipaddress.ip_network("44.128.0.0/10")
++
++
++def settings(path=CONFIG):
++    config = tomllib.loads(path.read_text(encoding="utf-8"))
++    mail = config.get("notifications", {})
++    if mail.get("enabled", False) is not True:
++        return None
++    sender = mail.get("mycall", "").upper()
++    contact = config["contact"]["winlink"]
++    recipient = contact["address"].upper()
++    name = config["station"]["name"]
++    if not re.fullmatch(r"[A-Z0-9]{3,10}(-[0-9]{1,2})?", sender):
++        raise ValueError("Set notifications.mycall to your authorized Winlink sender")
++    if not re.fullmatch(r"[A-Z0-9-]{3,15}@WINLINK[.]ORG", recipient):
++        raise ValueError("Use a Winlink mailbox for contact.winlink.address")
++    if not re.fullmatch(r"[A-Za-z0-9 ._/-]{1,45}", name):
++        raise ValueError("Invalid station name")
++    route = mail.get("route", "hamnet")
++    if route not in ("hamnet", "hamnet-first", "cms"):
++        raise ValueError("Choose hamnet, hamnet-first or cms")
++    gateways = []
++    for entry in ([] if route == "cms" else contact.get("gateways", [])):
++        host = ipaddress.IPv4Address(entry["host"])
++        if (host not in HAMNET or entry["port"] != 8772
++                or not re.fullmatch(r"[A-Z0-9-]{3,15}", entry["callsign"])):
++            raise ValueError("Only HAMNET IPv4 Winlink gateways on TCP 8772 are permitted")
++        gateways.append((entry["callsign"], str(host)))
++    if route != "cms" and not 1 <= len(gateways) <= 12:
++        raise ValueError("Configure 1 to 12 Winlink gateways")
++    if route in ("hamnet-first", "cms"):
++        gateways.append(("Winlink CMS", "cms"))
++    return dict(sender=sender, recipient=recipient.split("@")[0], name=name, gateways=gateways)
++
++
++def submit(cfg, rows):
++    name = cfg["name"]
++    if rows:
++        title = rows[0][0] if len(rows) == 1 else f"{len(rows)} requests"
++        lines = [f"Browser access requested at {name}.", ""]
++        for call, code, expires, _ in rows:
++            until = datetime.fromtimestamp(expires, timezone.utc)
++            lines.append(f"{call}  {code}  expires {until:%d %b %H:%M} UTC")
++        lines.extend(["", "Verify the callsign independently and check the request is pending.",
++                      "sudo bash wsl.sh pending", "sudo bash wsl.sh approve CODE",
++                      "Replies do not grant access."])
++    else:
++        title = "test"
++        lines = ["Test from HAMNET Relay. No approval requested."]
++    # The same request batch keeps its MID across gateway changes and retries.
++    identity = [name, cfg["sender"], cfg["recipient"], rows or secrets.token_hex(16)]
++    mid = base64.b32encode(hashlib.sha256(json.dumps(identity).encode()).digest())[:12].decode()
++    for call, host in cfg["gateways"]:
++        request = dict(Host=host, From=cfg["sender"], To=cfg["recipient"], MID=mid,
++                       Subject=f"Relay {name} - {title}", Body="\n".join(lines))
++        try:
++            result = subprocess.run(["/usr/local/bin/b2send"], input=json.dumps(request),
++                                    text=True, capture_output=True, timeout=105)
++        except subprocess.TimeoutExpired:
++            logging.warning("%s timed out", call)
++            continue
++        if result.returncode == 0:
++            print(f"{call}: {mid} {result.stdout.strip()}", flush=True)
++            return
++        if "check Winlink secure login" in result.stderr:
++            raise ConnectionError("Check Winlink secure login")
++        logging.warning("%s did not acknowledge the alert", call)
++    raise ConnectionError("No configured Winlink route acknowledged the alert")
++
++
++def scan(cfg, requests=REQUESTS, state=STATE, now=None):
++    now = int(time.time()) if now is None else now
++    with closing(sqlite3.connect(state)) as db, db:
++        db.execute("""CREATE TABLE IF NOT EXISTS sent (
++            code TEXT, created INTEGER, expires INTEGER, queued INTEGER,
++            PRIMARY KEY(code, created))""")
++        db.execute("BEGIN IMMEDIATE")
++        db.execute("DELETE FROM sent WHERE expires <= ? AND queued <= ?", (now, now - 3600))
++        # Batch bursts, with at most one mail every three minutes.
++        if db.execute("SELECT 1 FROM sent WHERE queued > ?", (now - 180,)).fetchone():
++            return 0
++        with closing(sqlite3.connect(requests.as_uri() + "?mode=ro", uri=True)) as src:
++            pending = src.execute("""SELECT call, code, expires, created FROM browsers
++                WHERE code IS NOT NULL AND expires > ? ORDER BY created""", (now,)).fetchall()
++        rows = [r for r in pending if not db.execute(
++            "SELECT 1 FROM sent WHERE code=? AND created=?", (r[1], r[3])).fetchone()][:16]
++        if rows:
++            submit(cfg, rows)
++            db.executemany("INSERT INTO sent VALUES (?,?,?,?)",
++                           [(code, created, expires, now) for _, code, expires, created in rows])
++            print(f"Processed Winlink alert for {len(rows)} pending request(s)", flush=True)
++        return len(rows)
++
++
++def run(cfg):
++    delay = 10
++    while True:
++        try:
++            if REQUESTS.exists() and Path("/link/gateway.sock").is_socket():
++                scan(cfg)
++            delay = 10
++        except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
++            delay = min(max(delay * 2, 60), 900)
++            logging.warning("Alert pending (%s). Retrying in %ds", exc, delay)
++        time.sleep(delay)
++
++
++if __name__ == "__main__":
++    if sys.argv[1:] == ["check"]:
++        print("on" if settings(Path("station.toml")) else "off")
++    else:
++        cfg = settings()
++        if not cfg:
++            sys.exit("Notifications disabled")
++        if sys.argv[1:] == ["test"]:
++            submit(cfg, [])
++        elif sys.argv[1:] == ["run"]:
++            run(cfg)
++        else:
++            sys.exit("Use check, run or test")
+diff --git a/deploy/mail/gateway.py b/deploy/mail/gateway.py
+new file mode 100644
+index 0000000..6ea0dff
+--- /dev/null
++++ b/deploy/mail/gateway.py
+@@ -0,0 +1,75 @@
++"""Station-managed Winlink routes with fixed destinations."""
++import os
++from pathlib import Path
++import select
++import socket
++import socketserver
++import threading
++import time
++
++from .alerts import settings
++
++PATH = Path("/run/relay-winlink/gateway.sock")
++PROXY = ("127.0.0.1", 11080)
++CMS = ("cms.winlink.org", 8772)
++CMS_ID = b"CMS!"
++
++
++def read(sock, count):
++    data = b""
++    while len(data) < count:
++        part = sock.recv(count - len(data))
++        if not part:
++            raise ConnectionError("closed")
++        data += part
++    return data
++
++
++def connect(sock, address):
++    sock.sendall(b"\x05\x01\x00")
++    if read(sock, 2) != b"\x05\x00":
++        raise ConnectionError("SOCKS unavailable")
++    sock.sendall(b"\x05\x01\x00\x01" + address + (8772).to_bytes(2, "big"))
++    head = read(sock, 4)
++    if head[:3] != b"\x05\x00\x00" or head[3] not in (1, 3, 4):
++        raise ConnectionError("Gateway unavailable")
++    size = {1: 4, 4: 16}.get(head[3]) or read(sock, 1)[0]
++    read(sock, size + 2)
++
++
++class Forward(socketserver.BaseRequestHandler):
++    def handle(self):
++        client = self.request
++        client.settimeout(8)
++        try:
++            address = read(client, 4)
++            if address not in self.server.allowed:
++                return
++            direct = address == CMS_ID
++            with socket.create_connection(CMS if direct else PROXY, timeout=10) as tunnel:
++                if not direct:
++                    connect(tunnel, address)
++                end = time.monotonic() + 105
++                while time.monotonic() < end:
++                    ready, _, _ = select.select([client, tunnel], [], [], 40)
++                    if not ready:
++                        return
++                    for src in ready:
++                        data = src.recv(16384)
++                        if not data:
++                            return
++                        (tunnel if src is client else client).sendall(data)
++        except OSError:
++            return
++
++
++def start():
++    cfg = settings(Path("station.toml"))
++    PATH.unlink(missing_ok=True)
++    server = socketserver.UnixStreamServer(str(PATH), Forward)
++    server.allowed = {CMS_ID if host == "cms" else socket.inet_aton(host)
++                      for _, host in cfg["gateways"]}
++    os.chown(PATH, 0, 10001)
++    PATH.chmod(0o660)
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    return server
+diff --git a/deploy/mail/go.mod b/deploy/mail/go.mod
+new file mode 100644
+index 0000000..9a3694c
+--- /dev/null
++++ b/deploy/mail/go.mod
+@@ -0,0 +1,5 @@
++module relay.local/b2send
++
++go 1.24.0
++
++require github.com/la5nta/wl2k-go v1.0.2
+diff --git a/deploy/mail/main.go b/deploy/mail/main.go
+new file mode 100644
+index 0000000..5002efd
+--- /dev/null
++++ b/deploy/mail/main.go
+@@ -0,0 +1,126 @@
++// A single outbound B2F transaction. Only the local Unix socket is dialled.
++package main
++
++import (
++    "bufio"
++    "encoding/json"
++    "errors"
++    "fmt"
++    "io"
++    "log"
++    "net"
++    "os"
++    "strings"
++    "time"
++
++    "github.com/la5nta/wl2k-go/fbb"
++)
++
++type request struct {
++    Host, From, To, Subject, Body, MID string
++}
++
++type mailbox struct {
++    msg *fbb.Message
++    done, deferred, rejected bool
++}
++
++func (b *mailbox) Prepare() error { return nil }
++func (b *mailbox) GetInboundAnswer(fbb.Proposal) fbb.ProposalAnswer { return fbb.Defer }
++func (b *mailbox) ProcessInbound(...*fbb.Message) error { return errors.New("send only") }
++func (b *mailbox) GetOutbound(fw ...fbb.Address) []*fbb.Message {
++    if b.done || b.deferred { return nil }
++    if len(fw) > 0 {
++        matched := false
++        for _, a := range fw {
++            if a.EqualString(b.msg.To()[0].Addr) { matched = true }
++        }
++        if !matched { return nil }
++    }
++    return []*fbb.Message{b.msg}
++}
++func (b *mailbox) SetSent(mid string, rejected bool) {
++    if mid == b.msg.MID() { b.done, b.rejected = true, rejected }
++}
++func (b *mailbox) SetDeferred(mid string) {
++    if mid == b.msg.MID() { b.deferred = true }
++}
++
++// Preserve any B2F greeting coalesced with the last Telnet prompt.
++type buffered struct {
++    net.Conn
++    reader *bufio.Reader
++}
++func (c buffered) Read(p []byte) (int, error) { return c.reader.Read(p) }
++
++func login(c net.Conn, call string) (net.Conn, error) {
++    r := bufio.NewReader(c)
++    for i := 0; i < 32; i++ {
++        ch, err := r.Peek(1)
++        if err != nil { return nil, err }
++        if ch[0] == '\n' { r.Discard(1); continue }
++        if ch[0] == '[' || ch[0] == ';' { return buffered{c, r}, nil }
++        line, err := r.ReadSlice('\r')
++        if err != nil { return nil, err }
++        prompt := strings.ToLower(strings.TrimSpace(string(line)))
++        switch {
++        case strings.HasPrefix(prompt, "callsign"):
++            if _, err := io.WriteString(c, call+"\r"); err != nil { return nil, err }
++        case strings.HasPrefix(prompt, "password"):
++            // Standard public Telnet service string. Never send account passwords here.
++            _, err := io.WriteString(c, "CMSTelnet\r")
++            return buffered{c, r}, err
++        }
++    }
++    return nil, errors.New("no B2F greeting")
++}
++
++func send(c net.Conn, q request) error {
++    c.SetDeadline(time.Now().Add(20*time.Second))
++    conn, err := login(c, q.From)
++    if err != nil { return errors.New("gateway greeting failed") }
++    msg := fbb.NewMessage(fbb.Private, q.From)
++    msg.Header.Set(fbb.HEADER_MID, q.MID)
++    msg.AddTo(q.To)
++    msg.SetSubject(q.Subject)
++    if err := msg.SetBody(q.Body); err != nil { return errors.New("message encoding failed") }
++    if err := msg.Validate(); err != nil { return errors.New("invalid Winlink message") }
++    box := &mailbox{msg: msg}
++    s := fbb.NewSession(q.From, "WL2K", "", box)
++    s.SetLogger(log.New(io.Discard, "", 0))
++    s.SetUserAgent(fbb.UserAgent{Name: "HAMNETRelay", Version: "1.0"})
++    s.SetSecureLoginHandleFunc(func(a fbb.Address) (string, error) {
++        pw, e := os.ReadFile("/credentials/password")
++        value := strings.TrimRight(string(pw), "\r\n")
++        if e != nil || value == "" || !a.EqualString(q.From) {
++            return "", errors.New("secure login required")
++        }
++        return value, nil
++    })
++    conn.SetDeadline(time.Now().Add(75*time.Second))
++    _, err = s.Exchange(conn)
++    if box.done {
++        if box.rejected { fmt.Println("already known or rejected") } else { fmt.Println("accepted") }
++        return nil
++    }
++    if err != nil && (fbb.IsLoginFailure(err) || strings.Contains(err.Error(), "secure login required")) {
++        return errors.New("check Winlink secure login")
++    }
++    return errors.New("B2F transfer not acknowledged")
++}
++
++func main() {
++    var q request
++    if json.NewDecoder(os.Stdin).Decode(&q) != nil { log.Fatal("invalid notification") }
++    addr := net.ParseIP(q.Host).To4()
++    if q.Host == "cms" {
++        addr = net.IP("CMS!")
++    } else if addr == nil || addr[0] != 44 || addr[1] < 128 || addr[1] > 191 {
++        log.Fatal("invalid HAMNET destination")
++    }
++    c, err := net.DialTimeout("unix", "/link/gateway.sock", 5*time.Second)
++    if err != nil { log.Fatal("gateway socket unavailable") }
++    defer c.Close()
++    if _, err := c.Write(addr); err != nil { log.Fatal("gateway selection failed") }
++    if err := send(c, q); err != nil { log.Fatal(err) }
++}
+diff --git a/deploy/mail/main_test.go b/deploy/mail/main_test.go
+new file mode 100644
+index 0000000..cac9e62
+--- /dev/null
++++ b/deploy/mail/main_test.go
+@@ -0,0 +1,68 @@
++package main
++
++import (
++    "bufio"
++    "io"
++    "net"
++    "testing"
++    "time"
++
++    "github.com/la5nta/wl2k-go/fbb"
++)
++
++func TestTelnet(t *testing.T) {
++    a, b := net.Pipe()
++    defer a.Close()
++    defer b.Close()
++    a.SetDeadline(time.Now().Add(3*time.Second))
++    go func() {
++        rd := bufio.NewReader(b)
++        for _, pair := range [][2]string{{"Callsign :", "CT1ABC"}, {"Password :", "CMSTelnet"}} {
++            io.WriteString(b, pair[0]+"\r")
++            if line, _ := rd.ReadString('\r'); line != pair[1]+"\r" { return }
++        }
++        io.WriteString(b, "[WL2K-1.0-B2F$]\r")
++    }()
++    c, err := login(a, "CT1ABC")
++    if err != nil { t.Fatal(err) }
++    if line, _ := bufio.NewReader(c).ReadString('\r'); line != "[WL2K-1.0-B2F$]\r" { t.Fatal(line) }
++}
++
++func TestSendOnly(t *testing.T) {
++    b := &mailbox{msg: fbb.NewMessage(fbb.Private, "CT1ABC")}
++    b.msg.AddTo("CR7CKE")
++    if b.GetInboundAnswer(fbb.Proposal{}) != fbb.Defer || len(b.GetOutbound()) != 1 { t.Fatal("mail policy") }
++    b.SetSent(b.msg.MID(), false)
++    if len(b.GetOutbound()) != 0 { t.Fatal("sent again") }
++}
++
++// Exercise the real protocol against a local, simulated post office during the image build.
++type receiver struct {
++    mailbox
++    got string
++}
++func (r *receiver) GetOutbound(...fbb.Address) []*fbb.Message { return nil }
++func (r *receiver) GetInboundAnswer(fbb.Proposal) fbb.ProposalAnswer { return fbb.Accept }
++func (r *receiver) ProcessInbound(messages ...*fbb.Message) error {
++    for _, m := range messages { r.got = m.MID() }
++    return nil
++}
++
++func TestTransfer(t *testing.T) {
++    a, b := net.Pipe()
++    defer a.Close()
++    defer b.Close()
++    b.SetDeadline(time.Now().Add(5*time.Second))
++    rx := &receiver{}
++    gateway := fbb.NewSession("CR7CKE", "CT1ABC", "IM59", rx)
++    gateway.IsMaster(true)
++    done := make(chan error, 1)
++    go func() {
++        _, err := gateway.Exchange(b)
++        done <- err
++    }()
++    q := request{From:"CT1ABC", To:"CR7CKE", Subject:"Relay test", MID:"ABCDEF123456", Body:"Local test only."}
++    if err := send(a, q); err != nil { t.Fatal(err) }
++    if err := <-done; err != nil { t.Fatal(err) }
++    if rx.got != q.MID { t.Fatal("missing message") }
++}
+diff --git a/docs/hamnet-http.md b/docs/hamnet-http.md
+index 00de97f..ca98c65 100644
+--- a/docs/hamnet-http.md
++++ b/docs/hamnet-http.md
+@@ -7,5 +7,5 @@ This optional WSL profile serves the Relay page, health check and WebSocket sign
+ ## Configure the operator
+ 
+-From the checkout in WSL, copy the template once with `cp -n station.toml.example station.toml` and edit `station.toml`. Verify the station identity, phone, Winlink address, gateways and repeater before starting. The station and contact sections are public. Keep credentials and WireGuard keys out of this file. Remove unused contact tables, including any associated gateway entries. Restart after edits. The hostname in the profile describes the station. The command line still controls the exact allowed hostname.
++From the checkout in WSL, copy the template once with `cp -n station.toml.example station.toml` and edit `station.toml`. Verify the station identity, phone, Winlink address, gateways and repeater before starting. Station and contact details are public except the backend Winlink gateway list. Keep credentials and WireGuard keys out of this file. Remove unused contact tables, including any associated gateway entries. Restart after edits. The hostname in the profile describes the station. The command line still controls the exact allowed hostname.
+ 
+ ## Using an assigned address
+@@ -32,7 +32,7 @@ After approval, the HAMNET profile sends an Android screen image over the existi
+ ## Browser access
+ 
+-Enter your callsign, choose **Request access**, then contact the operator with the eight-digit code. Callsigns are self-reported. Verify the operator independently before approving the matching code. Anyone who can reach the site can submit a request. The queue holds up to 256 pending requests.
++Enter your callsign and choose **Request access**. If automatic alerts are enabled the station queues a Winlink notification. Contact the operator with the eight-digit code for faster review. Callsigns are self-reported. Verify the operator independently before approving the matching code. Anyone who can reach the site can submit a request. The queue holds up to 256 pending requests.
+ 
+-The Winlink address opens a draft in the default mail handler. To stay on HAMNET, use **Copy request message** and paste into a Winlink client configured for a reachable Telnet Post Office. The operator can also receive the code by VoIP or radio. Relay sends no mail. The gateway list is configurable and availability can vary.
++See [automatic Winlink alerts](winlink.md) to submit notifications to a HAMNET RMS gateway. Operators can follow up by VoIP, RF or EchoLink. Gateway addresses stay on the backend.
+ 
+ Requests last 24 hours by default. You may close the page and return in the same browser profile at the same hostname. The IP address and DNS name have separate cookies. Once approved, choose **Connect** for each new disposable Android session. An idle request or approval never reserves Android. **Forget this browser** removes the grant. Clearing cookies locally loses access and can leave an unused grant on the station.
+diff --git a/docs/winlink.md b/docs/winlink.md
+new file mode 100644
+index 0000000..69c1803
+--- /dev/null
++++ b/docs/winlink.md
+@@ -0,0 +1,80 @@
++# Winlink notification delivery through HAMNET
++
++Relay submits pending access requests to a Winlink RMS Telnet Post Office. It uses Winlink B2F on TCP 8772 and a native callsign recipient. The operator does not have to send a message. The website keeps the approval code, HAMNET VoIP, RF and EchoLink contacts. The owner still verifies and approves each new browser.
++
++## Delivery options
++
++Set route in [notifications]. All three options use TCP 8772. No SMTP server or domain is needed. The isolated sender asks the WSL manager to make the connection.
++
++| Route | Behavior |
++| --- | --- |
++| hamnet | Default. Only the listed gateways through WebDV WireProxy. |
++| hamnet-first | Try those gateways first. On connection or transfer failure, try cms.winlink.org over the station Internet connection. |
++| cms | Connect directly to cms.winlink.org. Skip the SOCKS listener setup. |
++
++A secure login failure stops that attempt. Set the sender's Winlink password locally with `sudo bash wsl.sh mail-login` before using CMS. Do not put credentials in the TOML file.
++
++## Upgrade in WSL
++
++1. Stop the old manager with Ctrl+C and run `sudo bash wsl.sh stop` before updating. This also stops the previous optional Postfix service if installed. Its old mail volume is not mounted or migrated. Never restart that service to retry alerts. Do not remove the authorization volume.
++2. Keep the existing WebDV WireProxy HTTP server tunnel. Add this section to **~/webdv.conf** in the station's Ubuntu WSL distribution. Keep the existing peer, keys and AllowedIPs unchanged. Use a separate listener from the HOIP bridge.
++
++   ```ini
++   [Socks5]
++   BindAddress = 127.0.0.1:11080
++   ```
++
++   Restart only WebDV WireProxy. Keep this terminal open.
++
++   ```bash
++   wireproxy -n -c ~/webdv.conf && wireproxy -c ~/webdv.conf -i 127.0.0.1:9080
++   ```
++
++3. In the updated repository, keep your existing station.toml. On a first installation use `cp -n station.toml.example station.toml`. Verify contact.winlink.address is the intended mailbox and review every [[contact.winlink.gateways]] entry. Set the sender in [notifications] to an authorized Winlink identity. The WebDV hostname and the station name do not establish this identity. Confirm the gateway accepts the sender and permits delivery to the intended mailbox, particularly for self-addressed mail. Replace any previous notifications section. Never put passwords or WireGuard keys in station.toml.
++
++   ```toml
++   [notifications]
++   enabled = true
++   mycall = "YOURCALL"
++   route = "hamnet-first"
++   ```
++
++   Use a real authorized sender in place of YOURCALL. Add `[contact.echolink]` with `callsign = "CQ0USE"` if absent. The example uses these endpoints in order.
++
++   | Gateway | IPv4 address | TCP |
++   | --- | --- | --- |
++   | DB0BT | 44.149.130.136 | 8772 |
++   | DM0CR | 44.149.130.40 | 8772 |
++   | DM0BT | 44.149.130.164 | 8772 |
++   | DB0EDQ | 44.149.177.226 | 8772 |
++
++   The supplied DB0ZAV address 44.225.81.188 is outside the configured HAMNET route and is rejected. Do not expand AllowedIPs. Contact the gateway operator for a current routed address.
++
++4. No account password is needed for an unchallenged exchange. If a Winlink secure-login challenge is required, use `sudo bash wsl.sh mail-login` on the station. It reads a hidden password into /etc/hamnet-relay/winlink/password outside the checkout. An empty value removes it. Only a challenge response is sent for secure login. The generic Telnet service string is separate. Use only trusted gateways, as this transport does not authenticate the gateway cryptographically.
++5. Start the manager from the updated checkout. The build runs Go tests including an in-memory B2F transfer before starting the sender.
++
++   ```bash
++   sudo bash wsl.sh hamnet 44.148.209.191 cr7cke-2.wg.hamnet.cloud
++   ```
++
++6. From a separate WSL terminal, send a single real test to the configured mailbox and review logs.
++
++   ```bash
++   sudo bash wsl.sh mail-test
++   sudo bash wsl.sh mail-logs
++   ```
++
++   Check your mailbox through the intended Winlink client. An accepted message indicates a gateway acknowledgment only. An already known or rejected MID is not proof of receipt. Check the recipient, account, gateway policy, and logs. A missing gateway socket means the manager is not running with alerts enabled. If all gateways fail, check the dedicated SOCKS listener, tunnel and reachability. No outbound TCP 25 or inbound mail ports are required.
++
++## Operation
++
++The service reads the pending list from the approval volume read-only every ten seconds. Enabling alerts includes existing pending requests. It groups up to 16 entries, waits at least three minutes between successful batches, and retries failures with backoff. Each unchanged batch retains one message ID across gateway attempts. Changed batches can result in repeated notices after an interrupted transfer. An alert already in transit can outlive a request. No cookies or approval links are mailed. Inbound mail is deferred. Replies never grant access.
++
++Check the live pending list, confirm the callsign independently, and replace the example code including leading zeros.
++
++```bash
++sudo bash wsl.sh pending
++sudo bash wsl.sh approve 01234567
++```
++
++To disable, stop the manager, run `sudo bash wsl.sh stop`, set enabled to false, then start again. If using the experimental voice helper, use its updated local web files for the new contact display.
+diff --git a/guest_manager.py b/guest_manager.py
+index 337f001..d051bc6 100644
+--- a/guest_manager.py
++++ b/guest_manager.py
+@@ -119,3 +119,6 @@ if __name__ == "__main__":
+         server.image = image
+         server.device = os.environ.get("CVD_ID", "cvd_1-1-1")
++        if os.getenv("RELAY_WINLINK") == "1":
++            from deploy.mail.gateway import start
++            gateway = start()
+         server.serve_forever()
+diff --git a/station.toml.example b/station.toml.example
+index 4f08847..78bb5bf 100644
+--- a/station.toml.example
++++ b/station.toml.example
+@@ -13,9 +13,9 @@ voice = true
+ text = true
+ 
++[contact.echolink]
++callsign = "CQ0USE"
++
+ [contact.winlink]
+ address = "CR7CKE@winlink.org"
+-hf = true
+-hamnet = true
+-show_instructions = true
+ 
+ [[contact.winlink.gateways]]
+@@ -54,2 +54,9 @@ default_duration = "30d"
+ request_expiry = "24h"
+ max_devices = 3
++
++# Routes: hamnet, hamnet-first (CMS fallback), cms. See docs/winlink.md.
++# The recipient comes from contact.winlink.address.
++[notifications]
++enabled = false
++mycall = ""
++route = "hamnet"
+diff --git a/test_access.cjs b/test_access.cjs
+index 1826ae5..316efe9 100644
+--- a/test_access.cjs
++++ b/test_access.cjs
+@@ -16,5 +16,5 @@ test("contact choices, pending reload, approval and explicit connect", async ()
+   };
+   const window = {};
+-  let status = "new", starts = 0, poll;
++  let status = "new", starts = 0, poll, automatic = false;
+   async function fetch(url, options) {
+     if (url === "/access/request") {
+@@ -24,8 +24,10 @@ test("contact choices, pending reload, approval and explicit connect", async ()
+     if (url === "/access/forget") status = "new";
+     return { ok: true, json: async () => ({
+-      enabled: true, status, callsign: "CT1ABC", expires: 2000000000,
++      enabled: true, automatic_alerts: automatic, status, callsign: "CT1ABC", expires: 2000000000,
+       code: status === "pending" ? "00123456" : null,
+       station: { name: "CR7CKE-2", operator: "CR7CKE" },
+       contact: {
++        echolink: {callsign: "CQ0USE"},
++        rf: [{name: "Serra da Estrela", callsign: "CQ0VSE", frequency: "145.600 MHz"}],
+         hamnet_voip: { extension: "237370235232", voice: true, text: true },
+         winlink: { address: "CR7CKE@winlink.org", hamnet: true, show_instructions: true,
+@@ -44,11 +46,8 @@ test("contact choices, pending reload, approval and explicit connect", async ()
+   assert.equal(children[0].textContent, "00123456");
+   assert.ok(children.some(n => n.textContent === "237370235232"));
+-  const link = new URL(children.find(n => n.href).href);
+-  assert.equal(link.protocol, "mailto:");
+-  assert.equal(link.searchParams.get("subject"), "//WL2K HAMNET Relay - Access Request");
+-  assert.match(link.searchParams.get("body"), /CT1ABC.*00123456/);
++  assert.match(JSON.stringify(children), /CR7CKE@winlink.org/);
+   children.find(n => n.textContent === "Copy request message").onclick();
+-  assert.equal(children.at(-1).textContent, link.searchParams.get("body"));
+-  assert.match(JSON.stringify(children), /44.149.130.136:8772/);
++  assert.match(children.at(-1).textContent, /CT1ABC.*00123456/);
++  assert.doesNotMatch(JSON.stringify(children), /44.149.130.136|mailto:/);
+   await poll();
+   assert.equal(elements.contacts.children, children);
+@@ -61,3 +60,11 @@ test("contact choices, pending reload, approval and explicit connect", async ()
+   await elements["forget-browser"].onclick();
+   assert.equal(elements["call-label"].hidden, false);
++  automatic = true;
++  await elements.connect.onclick();
++  const panel = JSON.stringify(elements.contacts.children);
++  assert.match(panel, /EchoLink · CQ0USE/);
++  assert.match(panel, /Serra da Estrela · CQ0VSE/);
++  assert.match(panel, /No email is needed/);
++  assert.doesNotMatch(panel, /mailto:|8772|DB0BT|CR7CKE@winlink.org/);
++  assert.match(panel, /237370235232/);
+ });
+diff --git a/test_winlink.py b/test_winlink.py
+new file mode 100644
+index 0000000..bdf8bdc
+--- /dev/null
++++ b/test_winlink.py
+@@ -0,0 +1,168 @@
++import json
++import socket
++import threading
++import subprocess
++from pathlib import Path
++import tempfile
++import unittest
++from unittest.mock import patch
++
++import access
++from deploy.mail import alerts, gateway
++
++
++class TestWinlink(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        base = Path(temp.name)
++        self.requests, self.state = base / "access.db", base / "mail.db"
++        self.path = base / "station.toml"
++        example = Path("station.toml.example").read_text()
++        self.path.write_text(example.replace("enabled = false", "enabled = true")
++                             .replace('mycall = ""', 'mycall = "CT1XYZ"'))
++        self.store = access.Registry(self.path, self.requests)
++        self.cfg = alerts.settings(self.path)
++        self.send = self.enterContext(patch.object(alerts.subprocess, "run"))
++        self.send.return_value = subprocess.CompletedProcess([], 0, "accepted", "")
++        self.clock = self.enterContext(patch("time.time", return_value=1800000000))
++
++    def scan(self):
++        return alerts.scan(self.cfg, self.requests, self.state)
++
++    def test_delivery(self):
++        token, req = self.store.request("", "CT1ABC")
++        self.assertEqual(self.scan(), 1)
++        self.assertEqual(self.scan(), 0)
++        self.assertEqual(self.store.state(token)["status"], "pending")
++        self.assertTrue(self.store.public["automatic_alerts"])
++        self.assertNotIn("CT1XYZ", str(self.store.public))
++        self.assertNotIn("gateways", self.store.public["contact"]["winlink"])
++        args, kwargs = self.send.call_args
++        self.assertEqual(args[0], ["/usr/local/bin/b2send"])
++        msg = json.loads(kwargs["input"])
++        self.assertEqual(msg["To"], "CR7CKE")
++        self.assertEqual(msg["From"], "CT1XYZ")
++        self.assertEqual(msg["Host"], "44.149.130.136")
++        self.assertIn("CT1ABC", msg["Body"])
++        self.assertIn(req["code"], msg["Body"])
++        for secret in (token, access.digest(token)):
++            self.assertNotIn(secret, str(msg))
++        self.send.assert_called_once()
++
++    def test_cancellation_rejection_approval_and_expiry(self):
++        token, _ = self.store.request("", "CT1ABC")
++        self.store.forget(token)
++        for action in ("reject", "approve"):
++            _, data = self.store.request("", "CT1ABC")
++            self.store.command([action, data["code"]])
++        self.assertEqual(self.scan(), 0)
++        self.store.request("", "CT1ABC")
++        self.clock.return_value += 86400
++        self.assertEqual(self.scan(), 0)
++        self.send.assert_not_called()
++
++    def test_failure_retry_batch_and_restart(self):
++        self.store.request("", "CT1AAA")
++        self.send.side_effect = OSError("test failure")
++        with self.assertRaises(OSError):
++            self.scan()
++        self.send.side_effect = None
++        self.assertEqual(self.scan(), 1)
++        for call in ("CT1BBB", "CT1CCC"):
++            self.store.request("", call)
++        self.assertEqual(self.scan(), 0)
++        self.clock.return_value += 180
++        self.assertEqual(self.scan(), 2)
++        self.clock.return_value += 180
++        self.assertEqual(self.scan(), 0)
++        self.assertEqual(self.send.call_count, 3)
++
++    def test_configuration(self):
++        self.assertIsNone(alerts.settings(Path("station.toml.example")))
++        original = self.path.read_text()
++        for source, target in (("CR7CKE@winlink.org", "other@example.org"),
++                               ("CT1XYZ", "-option@example.com"),
++                               ("44.149.130.136", "44.225.81.188"),
++                               ("44.149.130.136", "cms.winlink.org"),
++                               ("44.149.130.136", "127.0.0.1"),
++                               ("8772", "25")):
++            self.path.write_text(original.replace(source, target))
++            with self.assertRaises(ValueError):
++                alerts.settings(self.path)
++        self.send.assert_not_called()
++
++    def test_gateway_failover_and_retry(self):
++        self.store.request("", "CT1ABC")
++        ok = self.send.return_value
++        failed = subprocess.CompletedProcess([], 1, "", "gateway not available")
++        self.send.side_effect = [failed] * 4 + [ok]
++        with self.assertRaises(ConnectionError):
++            self.scan()
++        self.assertEqual(self.scan(), 1)
++        batch = [json.loads(c.kwargs["input"]) for c in self.send.call_args_list]
++        self.assertEqual([m["Host"] for m in batch], ["44.149.130.136", "44.149.130.40",
++                         "44.149.130.164", "44.149.177.226", "44.149.130.136"])
++        self.assertEqual(len({m["MID"] for m in batch}), 1)
++
++    def test_login_failure_stops_failover(self):
++        self.send.return_value = subprocess.CompletedProcess([], 1, "", "check Winlink secure login")
++        with self.assertRaises(ConnectionError):
++            alerts.submit(self.cfg, [])
++        self.send.assert_called_once()
++
++    def test_wsl_relay(self):
++        client, local = socket.socketpair()
++        proxy, remote = socket.socketpair()
++        with client, local, proxy, remote:
++            client.settimeout(2)
++            remote.settimeout(2)
++            server = type("Server", (), {"allowed": {socket.inet_aton("44.149.130.136")}})()
++            with patch.object(socket, "create_connection", return_value=proxy) as dial:
++                worker = threading.Thread(target=gateway.Forward, args=(local, None, server), daemon=True)
++                worker.start()
++                client.sendall(socket.inet_aton("44.149.130.136"))
++                self.assertEqual(gateway.read(remote, 3), bytes.fromhex("050100"))
++                remote.sendall(bytes.fromhex("0500"))
++                self.assertEqual(gateway.read(remote, 10), bytes.fromhex("05010001") +
++                                 socket.inet_aton("44.149.130.136") + (8772).to_bytes(2, "big"))
++                remote.sendall(bytes.fromhex("05000001000000000000") + b"Callsign:\r")
++                self.assertEqual(gateway.read(client, 10), b"Callsign:\r")
++                client.sendall(b"CT1XYZ\r")
++                self.assertEqual(gateway.read(remote, 7), b"CT1XYZ\r")
++                client.shutdown(socket.SHUT_WR)
++                worker.join(2)
++                self.assertFalse(worker.is_alive())
++                dial.assert_called_once_with(("127.0.0.1", 11080), timeout=10)
++
++    def test_unlisted_gateway_is_denied(self):
++        client, local = socket.socketpair()
++        with client, local, patch.object(socket, "create_connection") as dial:
++            client.sendall(socket.inet_aton("44.149.130.1"))
++            gateway.Forward(local, None, type("Server", (), {"allowed": set()})())
++            dial.assert_not_called()
++
++    def test_explicit_cms_routes(self):
++        original = self.path.read_text()
++        for route, count in (("cms", 1), ("hamnet-first", 5)):
++            self.path.write_text(original.replace('route = "hamnet"', f'route = "{route}"'))
++            cfg = alerts.settings(self.path)
++            self.assertEqual(len(cfg["gateways"]), count)
++            self.assertEqual(cfg["gateways"][-1], ("Winlink CMS", "cms"))
++        self.path.write_text(original.replace('route = "hamnet"', 'route = "external"'))
++        with self.assertRaises(ValueError):
++            alerts.settings(self.path)
++
++    def test_cms_connects_only_when_enabled(self):
++        for allowed in (False, True):
++            client, local = socket.socketpair()
++            proxy, remote = socket.socketpair()
++            with client, local, proxy, remote, patch.object(socket, "create_connection", return_value=proxy) as dial:
++                client.sendall(b"CMS!")
++                client.shutdown(socket.SHUT_WR)
++                server = type("Server", (), {"allowed": {b"CMS!"} if allowed else set()})()
++                gateway.Forward(local, None, server)
++                if allowed:
++                    dial.assert_called_once_with(("cms.winlink.org", 8772), timeout=10)
++                else:
++                    dial.assert_not_called()
+diff --git a/web/access.js b/web/access.js
+index 65ec892..28bc1a8 100644
+--- a/web/access.js
++++ b/web/access.js
+@@ -33,9 +33,15 @@ window.stationAccess = function (connect) {
+   }
+ 
+-  function contacts({ station, contact, callsign, code, expires }) {
++  function contacts({ station, contact, callsign, code, expires, automatic_alerts }) {
+     panel.replaceChildren();
+     add("strong", code);
+-    add("p", "Confirm this code and your callsign with " + station.operator +
+-      " before " + new Date(expires * 1000).toLocaleString() +
++    if (automatic_alerts) {
++      add("p", "Relay queues this request for " + station.operator +
++        " via Winlink. No email is needed from you.");
++      add("p", "For faster review, share your callsign and code by VoIP, RF or EchoLink.");
++    } else {
++      add("p", "Contact " + station.operator + " with your callsign and this code.");
++    }
++    add("p", "Valid until " + new Date(expires * 1000).toLocaleString() +
+       ". You can close this page and return in the same browser.");
+     const phone = contact.hamnet_voip;
+@@ -46,28 +52,15 @@ window.stationAccess = function (connect) {
+       copyButton("Copy extension", phone.extension);
+     }
+-    const subject = "//WL2K HAMNET Relay - Access Request";
+-    const message = "Hello " + station.operator + ", this is " + callsign +
+-      ". Please approve my browser for " + station.name + ". Request code " + code + ". 73";
+-    const mail = contact.winlink;
+-    if (mail?.address) {
+-      add("h2", "Winlink" + (mail.hf ? " · HF" : "") + (mail.hamnet ? " · HAMNET" : ""));
+-      const link = add("a", mail.address);
+-      link.href = "mailto:" + mail.address + "?subject=" + encodeURIComponent(subject) +
+-        "&body=" + encodeURIComponent(message);
+-      add("p", "The address opens your default mail app. For Winlink Express, copy the message and send it from there.");
+-    }
+-    copyButton("Copy request message", message);
+-    if (mail?.hamnet && mail.show_instructions) {
+-      const details = add("details", "");
+-      add("summary", "Winlink Express over HAMNET", details);
+-      add("p", "Create a Winlink message to " + mail.address + ". Paste your request, post it to the Outbox and select Telnet Post Office → Open Session → Add server.", details);
+-      for (const gateway of mail.gateways || [])
+-        add("div", gateway.callsign + " · " + gateway.host + ":" + gateway.port, details);
+-      add("p", "Choose a reachable server and start the session to exchange mail.", details);
+-    }
+     for (const rf of contact.rf || []) {
+-      add("h2", rf.name + " · " + rf.callsign);
++      add("h2", "RF · " + rf.name + " · " + rf.callsign);
+       add("p", [rf.frequency, rf.mode, rf.offset, rf.ctcss && "CTCSS " + rf.ctcss].filter(Boolean).join(" · "));
+     }
++    if (contact.echolink?.callsign)
++      add("h2", "EchoLink · " + contact.echolink.callsign);
++    const message = "Hello " + station.operator + ", this is " + callsign +
++      ". Please approve my browser for " + station.name + ". Request code " + code + ". 73";
++    copyButton("Copy request message", message);
++    if (!automatic_alerts && contact.winlink?.address)
++      add("p", "Winlink · " + contact.winlink.address);
+   }
+ 
+diff --git a/wsl.sh b/wsl.sh
+index 5594343..411f0b6 100644
+--- a/wsl.sh
++++ b/wsl.sh
+@@ -3,5 +3,5 @@ set -euo pipefail
+ cd "$(dirname "$0")"
+ export ANDROID_IMAGE=hamnet-relay-clean:wsl
+-export COMPOSE_FILE=compose.yaml:deploy/wsl/media.yaml
++export COMPOSE_FILE=compose.yaml:deploy/wsl/media.yaml:deploy/mail.yaml
+ export CVD_ID=cvd_1-1-1
+ if [[ -n ${SUDO_USER:-} ]]; then operator_home=$(getent passwd "$SUDO_USER" | cut -d: -f6); fi
+@@ -21,4 +21,10 @@ if ip.ip_address(sys.argv[1]) not in ip.ip_network("44.128.0.0/10"):
+         exit 1
+     fi
++    mail_mode=$(python3 deploy/mail/alerts.py check)
++    if [[ $mail_mode == on ]]; then
++        install -d -m 0755 /run/relay-winlink
++        install -d -m 0750 -g 10001 /etc/hamnet-relay/winlink
++        export RELAY_WINLINK=1 COMPOSE_PROFILES=notifications
++    fi
+     export HAMNET_ORIGIN="http://$ip"
+     export COMPOSE_FILE="$COMPOSE_FILE:deploy/hamnet.yaml"
+@@ -41,4 +47,26 @@ case "${1:-}" in
+     exec bash start.sh
+     ;;
++  mail-test)
++    exec docker compose --profile notifications exec -T alerts python3 /alerts.py test
++    ;;
++  mail-login)
++    install -d -m 0750 -g 10001 /etc/hamnet-relay/winlink
++    read -r -s -p "Winlink secure login password (empty to remove): " secret
++    echo
++    path=/etc/hamnet-relay/winlink/password
++    if [[ -z $secret ]]; then
++        rm -f "$path"
++    else
++        file=$(mktemp /etc/hamnet-relay/winlink/.secret.XXXXXX)
++        printf '%s' "$secret" > "$file"
++        chgrp 10001 "$file"
++        chmod 0640 "$file"
++        mv "$file" "$path"
++    fi
++    unset secret
++    ;;
++  mail-logs)
++    exec docker compose --profile notifications logs --tail=80 alerts
++    ;;
+   pending|users|approve|reject|extend|revoke)
+     exec docker compose exec -T backend python station.py "$@"
+@@ -46,6 +74,6 @@ case "${1:-}" in
+   stop)
+     python3 guest_manager.py --cleanup
+-    docker compose down
++    docker compose --profile notifications down
+     ;;
+-  *) echo "Use sudo bash wsl.sh build, start, hamnet IP [hostname], pending, users, approve CODE [duration], reject CODE, extend CALL duration, revoke CALL or stop" >&2; exit 2 ;;
++  *) echo "Use sudo bash wsl.sh build, start, hamnet IP [hostname], mail-test, mail-login, mail-logs, pending, users, approve CODE [duration], reject CODE, extend CALL duration, revoke CALL or stop" >&2; exit 2 ;;
+ esac
+-- 
+2.56.1
+

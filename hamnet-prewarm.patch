@@ -1,0 +1,280 @@
+diff --git a/docs/prewarm.md b/docs/prewarm.md
+new file mode 100644
+index 0000000..63df65e
+--- /dev/null
++++ b/docs/prewarm.md
+@@ -0,0 +1,38 @@
++# Shorter waits between Relay sessions
++
++Set RELAY_PREWARM=1 on the host manager to boot one clean, disposable Android
++guest while the station is idle. The default is off. The manager runs one
++lease at a time and consumes the standby before handing it to the backend.
++No used guest is recycled. The next guest is created after cleanup.
++
++## WSL test
++
++Use a maintenance window. Stop the previous manager via Ctrl+C in its terminal,
++then use the usual shutdown command, sudo bash wsl.sh stop. Starting the stack
++recreates services. Keep the existing address, optional hostname, display profile
++and any other environment options. For example, with the turbo profile installed:
++
++```bash
++sudo RELAY_PREWARM=1 RELAY_DISPLAY=turbo RELAY_FAST_UI=1 bash wsl.sh hamnet YOUR_IP YOUR_HOSTNAME
++```
++
++The manager runs on the host. No new Android image or GPU configuration is needed.
++Wait for "Android standby ready" in the manager terminal before the first test.
++An idle container named hamnet-relay-disposable is expected. It consumes memory,
++power and CPU even without a connected operator. Check docker stats while idle.
++
++1. Compare the time from approved connection to usable QSO One screen with
++   prewarming disabled and enabled. Keep the display profile the same.
++2. Check for "Guest handoff (standby)" after connection. Its timer covers
++   the manager request and checks only. App startup, onboarding, media setup
++   and the first frame still follow. The standby never signs in for the user.
++3. Disconnect and verify the container ID changes. Connect after the next
++   standby becomes ready. Confirm the login screen is clean, with no previous
++   operator state. Test loss of the operator connection as well.
++4. Reconnecting immediately can show "booting" while the new guest finishes
++   starting. A failed standby falls back to on-demand boot. Idle launch
++   failures have a 60-second retry delay. A cold launch is logged as "cold".
++
++For rollback, stop the manager and stack as above, then repeat the launch
++with RELAY_PREWARM=0. Keep prewarming disabled for any existing diagnostics
++that assume there will be no container between sessions.
+diff --git a/guest_manager.py b/guest_manager.py
+index d051bc6..08a9491 100644
+--- a/guest_manager.py
++++ b/guest_manager.py
+@@ -3,6 +3,7 @@ import logging
+ import os
+ import re
+ import select
++import signal
+ import socketserver
+ import subprocess
+ import time
+@@ -65,16 +66,87 @@ def ready(cid, device, apk=None):
+         return False
+ 
+ 
++class GuestServer(socketserver.UnixStreamServer):
++    """The synchronous server runs idle work and leases on the same thread."""
++
++    prewarm = False
++    standby = None
++    prepared = False
++    retry_at = 0
++    poll_at = 0
++
++    def service_actions(self):
++        # Called between requests, never while a lease owns the guest.
++        now = time.monotonic()
++        if not self.prewarm or self.prepared or now < max(self.retry_at, self.poll_at):
++            return
++        try:
++            if self.standby is None:
++                discard()
++                self.started = now
++                self.standby = launch(self.image, self.apk)
++                self.deadline = time.monotonic() + 180
++                print("Preparing clean Android standby", flush=True)
++            elif now >= self.deadline:
++                raise TimeoutError("Standby boot timed out")
++            elif ready(self.standby, self.device, self.apk):
++                self.prepared = True
++                print(f"Android standby ready in {time.monotonic() - self.started:.1f}s", flush=True)
++            self.poll_at = time.monotonic() + 1
++        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
++            self.standby = None
++            self.prepared = False
++            self.retry_at = time.monotonic() + 60
++            logging.warning("Standby failed (%s), using on-demand boot", type(exc).__name__)
++            try:
++                discard()
++            except (OSError, subprocess.SubprocessError):
++                logging.exception("Could not clean standby, retrying before any new launch")
++
++    def take_standby(self):
++        # Transfer ownership before checking health. A lease is never returned
++        # to the pool, even when the caller disconnects during validation.
++        cid, prepared = self.standby, self.prepared
++        self.standby, self.prepared, self.poll_at = None, False, 0
++        if cid is None:
++            return None
++        try:
++            # The guest shares the backend's network namespace. A replaced
++            # backend cannot safely talk to a guest from its predecessor.
++            backend = run("compose", "ps", "-q", "backend", timeout=5)
++            network = run("inspect", "-f", "{{.HostConfig.NetworkMode}}", cid, timeout=5)
++            if not backend or network != "container:" + backend:
++                return None
++            if prepared:
++                if not ready(cid, self.device, self.apk):
++                    return None
++                return cid, True
++            if time.monotonic() < self.deadline:
++                return cid, False
++        except (OSError, RuntimeError, subprocess.SubprocessError):
++            logging.warning("Standby unavailable, starting a fresh guest")
++        return None
++
++
+ class Lease(socketserver.BaseRequestHandler):
+     def handle(self):
+         sock = self.request
+         if select.select([sock], [], [], 0)[0]:
+             return
+-        discard()
++        started = time.monotonic()
+         try:
+             apk = getattr(self.server, "apk", None)
+-            cid = launch(self.server.image, apk)
+-            deadline = time.monotonic() + 180
++            standby = self.server.take_standby() if getattr(self.server, "prewarm", False) else None
++            if standby:
++                cid, prepared = standby
++                if prepared:
++                    self.serve_guest(sock, started, "standby")
++                    return
++                deadline = self.server.deadline
++            else:
++                discard()
++                cid = launch(self.server.image, apk)
++                deadline = time.monotonic() + 180
+             last_step = None
+             while time.monotonic() < deadline:
+                 if select.select([sock], [], [], 1)[0]:
+@@ -88,13 +160,22 @@ class Lease(socketserver.BaseRequestHandler):
+                         print("WSL guest stage:", step, flush=True)
+                         last_step = step
+                 if ready(cid, self.server.device, apk):
+-                    sock.sendall(b"READY\n")
+-                    sock.recv(1)  # EOF, even if the backend crashed
++                    self.serve_guest(sock, started, "booting" if standby else "cold")
+                     return
+             logging.error("Disposable Android boot timed out")
+         finally:
+             discard()
+ 
++    @staticmethod
++    def serve_guest(sock, started, source):
++        print(f"Guest handoff ({source}) in {time.monotonic() - started:.1f}s", flush=True)
++        sock.sendall(b"READY\n")
++        sock.recv(1)  # EOF, even if the backend crashed
++
++
++def terminate(signum, frame):
++    raise SystemExit(0)
++
+ 
+ if __name__ == "__main__":
+     # Run as a singleton under systemd in the Compose project directory.
+@@ -107,7 +188,7 @@ if __name__ == "__main__":
+         sys.exit(0)
+     image = run("image", "inspect", "-f", "{{.Id}}", os.environ["ANDROID_IMAGE"])
+     SOCKET.unlink(missing_ok=True)
+-    with socketserver.UnixStreamServer(str(SOCKET), Lease) as server:
++    with GuestServer(str(SOCKET), Lease) as server:
+         os.chown(SOCKET, 0, 10001)
+         SOCKET.chmod(0o660)
+         server.apk = os.environ.get("RELAY_APK")
+@@ -121,4 +202,9 @@ if __name__ == "__main__":
+         if os.getenv("RELAY_WINLINK") == "1":
+             from deploy.mail.gateway import start
+             gateway = start()
+-        server.serve_forever()
++        server.prewarm = os.getenv("RELAY_PREWARM") == "1"
++        signal.signal(signal.SIGTERM, terminate)
++        try:
++            server.serve_forever()
++        finally:
++            discard()
+diff --git a/test_guest_manager.py b/test_guest_manager.py
+index e40f349..7d78403 100644
+--- a/test_guest_manager.py
++++ b/test_guest_manager.py
+@@ -64,3 +64,83 @@ class TestManager(unittest.TestCase):
+             self.assertTrue(manager.ready("id", "cvd_1-1-1", "/opt/qsoone.apk"))
+             self.assertIn("/run/relay-installed", run.call_args_list[1].args)
+             self.assertIn("/relay-base/bin/adb", run.call_args_list[2].args)
++
++
++class TestStandby(unittest.TestCase):
++    def setUp(self):
++        self.server = object.__new__(manager.GuestServer)  # No listening socket needed.
++        self.server.image = "clean"
++        self.server.device = "cvd_1"
++        self.server.apk = None
++        self.server.prewarm = True
++        self.launch = self.enterContext(patch.object(manager, "launch", side_effect=["one", "two"]))
++        self.ready = self.enterContext(patch.object(manager, "ready", return_value=True))
++        self.discard = self.enterContext(patch.object(manager, "discard"))
++        self.run = self.enterContext(patch.object(manager, "run",
++                                                  side_effect=["backend", "container:backend"]))
++
++    def prepare(self):
++        self.server.service_actions()
++        self.server.poll_at = 0
++        self.server.service_actions()
++        self.assertTrue(self.server.prepared)
++
++    def lease(self):
++        client, host = socket.socketpair()
++        with client, host, patch.object(manager.select, "select", return_value=([], [], [])):
++            client.shutdown(socket.SHUT_WR)
++            manager.Lease(host, None, self.server)
++            self.assertEqual(client.recv(100), b"READY\n")
++
++    def test_default_no_idle_launch(self):
++        self.server.prewarm = False
++        self.server.service_actions()
++        self.launch.assert_not_called()
++
++    def test_standby_revalidated_and_never_reused(self):
++        self.prepare()
++        self.server.service_actions()
++        self.lease()
++        self.launch.assert_called_once()
++        self.assertEqual(self.ready.call_count, 2)
++        self.assertIsNone(self.server.standby)
++        self.assertEqual(self.discard.call_count, 2)
++        self.server.service_actions()
++        self.assertEqual(self.server.standby, "two")
++
++    def test_in_progress_boot_is_adopted(self):
++        self.server.service_actions()
++        self.lease()
++        self.launch.assert_called_once()
++        self.ready.assert_called_once_with("one", "cvd_1", None)
++
++    def test_changed_network_forces_new_guest(self):
++        self.prepare()
++        self.run.side_effect = ["new", "container:old"]
++        self.lease()
++        self.assertEqual(self.launch.call_count, 2)
++        self.ready.assert_called_with("two", "cvd_1", None)
++
++    def test_unhealthy_standby_is_replaced(self):
++        self.prepare()
++        self.ready.side_effect = [False, True]
++        self.lease()
++        self.ready.assert_called_with("two", "cvd_1", None)
++
++    def test_failed_boot_backs_off_and_allows_cold_start(self):
++        self.launch.side_effect = [RuntimeError(), "two"]
++        self.server.service_actions()
++        self.server.service_actions()
++        self.launch.assert_called_once()
++        self.lease()
++        self.ready.assert_called_once_with("two", "cvd_1", None)
++
++    def test_cancel_during_boot_discards_claimed_guest(self):
++        self.server.service_actions()
++        client, host = socket.socketpair()
++        with client, host, patch.object(manager.select, "select",
++                                        side_effect=[([], [], []), ([host], [], [])]):
++            manager.Lease(host, None, self.server)
++        self.assertIsNone(self.server.standby)
++        self.assertEqual(self.discard.call_count, 2)
++        self.ready.assert_not_called()
