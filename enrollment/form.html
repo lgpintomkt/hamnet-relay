@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebDV · Offline enrollment</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#09121c;color:#f2f7fc;font:16px/1.5 system-ui}
+main{width:min(94%,510px);margin:32px auto}section{border:1px solid #284253;background:#10202e;padding:22px;border-radius:20px;margin-top:18px}
+h1,h2,p{margin:0 0 12px}h2{font-size:19px}p,small{color:#bdccdb}strong,code{color:#68f2c8}
+input,button,a{font:inherit;display:block;width:100%;padding:12px;border:1px solid #456076;border-radius:10px;margin:6px 0 16px}
+input{background:#071019;color:white}button,a{cursor:pointer;background:#68f2c8;color:#09121c;text-align:center;font-weight:650;text-decoration:none}
+button:disabled{opacity:.5;cursor:default}#qr{background:white;padding:16px;width:fit-content;margin:16px auto}
+code{overflow-wrap:anywhere}#msg{color:#ffd98c}[hidden]{display:none!important}
+</style></head>
+<body><main><strong>WebDV · Offline enrollment</strong>
+<h1>Set up automatic login</h1>
+<p id="who"></p>
+<p>Use a trusted desktop computer. Receive this file and send your reply by ordinary Internet email, never HAMNET or radio. Check the original file’s SHA-256 with the station before use. This page runs locally.</p>
+<section id="entry" hidden>
+<h2>1 · Add WebDV to your authenticator</h2>
+<p>Scan this private QR code once. Keep this page open until you save the encrypted reply. Reloading generates a different code.</p>
+<div id="qr"></div>
+<details><summary>Manual setup key</summary><code id="seed"></code><p>TOTP · SHA-1 · 6 digits · 30 seconds</p></details>
+<h2>2 · Verify and encrypt</h2>
+<p>Only proceed if you trust this station. Its administrator can access your QSO One password. Use a unique password. Never send a screenshot, QR code, setup key or password.</p>
+<label>QSO One email<input id="email" type="email" maxlength="128" autocomplete="off" spellcheck="false"></label>
+<label>QSO One password<input id="password" type="password" autocomplete="off" maxlength="128"></label>
+<label>Confirm password<input id="repeat" type="password" autocomplete="off" maxlength="128"></label>
+<label>Current WebDV authenticator code<input id="code" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+<button id="make" type="button">Create encrypted reply</button>
+</section>
+<section id="done" hidden>
+<h2>3 · Send only the .webdv file</h2>
+<a id="download">Download encrypted reply</a>
+<p>Use ordinary Internet email. Confirm this fingerprint with the station via a separate trusted channel, for example a verified phone call.</p>
+<code id="print"></code>
+<p>Keep the authenticator entry. After import, wait for the next code and return to your approved browser.</p>
+</section>
+<p role="status" id="msg">Open this downloaded file in a current desktop browser with JavaScript enabled.</p></main>
+<script type="text/plain">/*LICENSE*/</script>
+<script>/*QRCODE*/</script>
+<script>/*SCRIPT*/</script></body></html>

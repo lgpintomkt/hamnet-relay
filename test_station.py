@@ -11,23 +11,46 @@ import station
 
 
 class TestOnboarding(unittest.TestCase):
-    def test_prompts(self):
-        def step(name, package=android.PKG, extra=""):
-            return android.next_step(
-                f'<hierarchy><node package="{package}" clickable="true" enabled="true" content-desc="{name}" bounds="[20,10][100,50]"/>{extra}</hierarchy>'
-            )
+    def screen(self, title, labels, switch=None, extra=""):
+        import xml.etree.ElementTree as ET
+        tree = ET.Element("hierarchy")
+        def add(kind, label, **attrs):
+            ET.SubElement(tree, "node", {"package": android.PKG, "class": "android.widget." + kind,
+                          "enabled": "true", "clickable": "true", "content-desc": label,
+                          "bounds": "[20,10][100,50]", **attrs})
+        add("View", title)
+        if extra:
+            add("View", extra)
+        for label in labels:
+            add("Button", label)
+        if switch is not None:
+            add("Switch", "", checkable="true", checked=switch)
+        return ET.tostring(tree, encoding="unicode")
 
-        for name in ["Get Started", "Later", "Sign In"]:
-            self.assertEqual(step(name), (name.lower(), (60, 30)))
-        self.assertIsNone(step("Allow"))
-        self.assertIsNone(step("Get Started", "other.app"))
-        self.assertIsNone(
-            step(
-                "Sign In",
-                extra=f'<node enabled="true" package="{android.PKG}" password="true"/>',
-            )
-        )
-        self.assertIsNone(android.next_step("ERROR: could not get idle state."))
+    def test_prompts(self):
+        step = android.next_step
+        update = self.screen("Update available", ["Later", "Open download page"])
+        self.assertEqual(step(update), ("later", (60, 30)))
+        self.assertIsNone(step(update.replace(android.PKG, "other.app")))
+        self.assertIsNone(step(update.replace("Update available", "Other")))
+        self.assertIsNone(step(update.replace("enabled=\"true\"", "enabled=\"false\"")))
+        self.assertIsNone(step(update.replace("</hierarchy>", '<node password="true"/></hierarchy>')))
+        self.assertEqual(step(self.screen("QSO One", ["Get Started"], extra="Amateur radio, reimagined."))[0], "get started")
+        self.assertIsNone(step("ERROR: could not get idle state."))
+
+    def test_choices(self):
+        license = self.screen("Are you a licensed amateur radio operator?", ["Yes, I'm licensed", "No, not yet"])
+        self.assertIsNone(android.next_step(license, private=True))
+        self.assertEqual(android.next_step(license, licensed=True)[0], "yes, i'm licensed")
+        for state, expected in [("true", "exclude callsign"), ("false", "continue"), ("unknown", None)]:
+            xml = self.screen("Diagnostics", ["Continue", "Privacy policy"], state, "Include my callsign and account")
+            self.assertIsNone(android.next_step(xml, licensed=True))
+            action = android.next_step(xml, private=True)
+            self.assertEqual(action and action[0], expected)
+            include = android.next_step(xml, licensed=True, private=False)
+            self.assertEqual(include and include[0], {"true": "continue", "false": "include callsign",
+                                                      "unknown": None}[state])
+            self.assertIsNone(android.next_step(xml.replace("Diagnostics", "Other"), private=True))
 
 
 class TestStation(AioHTTPTestCase):
