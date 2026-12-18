@@ -272,23 +272,60 @@ async def sign_in(load, keyboard, notify):
     await verify_focus()
     await shell(f"input tap {x} {y}", 3)
     await notify("Waiting for the QSO One login form to close")
+    await wait_after_submit()
+
+
+def focus_problem(focus):
+    # Never emit raw window titles, package names, labels or XML.
+    if not focus.strip() or "mCurrentFocus=null" in focus:
+        return "Window transition"
+    if re.search(r"\s" + re.escape(PKG) + "/", focus):
+        return None
+    if "permissioncontroller" in focus.lower():
+        return "Permission controller"
+    if "autofill" in focus.lower() or "credential" in focus.lower():
+        return "Credential window"
+    if "com.android.systemui" in focus or "com.android.launcher" in focus:
+        return "System window"
+    return "Other window"
+
+
+async def wait_after_submit():
+    # A window change can occur between a UI dump and dumpsys. Require
+    # matching foreground checks around each of two consecutive clean dumps.
+    check = "dumpsys window | grep mCurrentFocus"
     clean = 0
-    for _ in range(8):
-        await a.sleep(.55)
+    reason = "Sign-in not confirmed"
+    for _ in range(12):
+        await a.sleep(.65)
         try:
-            tree = ET.fromstring(await form_xml())
+            blocked = focus_problem(await shell(check, 3))
+            if not blocked:
+                tree = ET.fromstring(await form_xml())
+                blocked = focus_problem(await shell(check, 3))
+            if blocked:
+                reason = blocked
+                clean = 0
+                continue
         except (ET.ParseError, TimeoutError):
+            reason = "Screen unavailable"
             clean = 0
             continue
-        await verify_focus()
-        nodes = [n for n in tree.iter("node") if n.get("package") == PKG]
-        if (not nodes or any(n.get("password") == "true" or
-                n.get("class", "").endswith("EditText") or
-                (n.get("text") or n.get("content-desc")) in {"Show password", "Sign in to your account"}
-                for n in nodes)):
+        nodes = list(tree.iter("node"))
+        if not any(n.get("package") == PKG for n in nodes) or any(
+                n.get("package") != PKG and n.get("clickable") == "true" for n in nodes):
+            reason = "Obscured screen"
+            clean = 0
+            continue
+        if any(n.get("password") == "true" or n.get("editable") == "true" or
+               n.get("class", "").endswith("EditText") or
+               (n.get("text") or n.get("content-desc")) in {"Show password", "Sign in to your account"}
+               for n in nodes):
+            reason = "Sign-in not confirmed"
             clean = 0
             continue
         clean += 1
         if clean == 2:
             return
-    raise Problem("Sign-in not confirmed")
+        reason = "Screen unstable"
+    raise Problem(reason)

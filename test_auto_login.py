@@ -50,6 +50,34 @@ class Login(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(keyboard.await_count, 2)
         self.assertEqual(sum("input tap" in x.args[0] for x in shell.await_args_list), 3)
 
+    async def test_focus_transition_after_submission(self):
+        app = " u0 com.qsoone.qso_one/.MainActivity"
+        clean = '<hierarchy><node package="com.qsoone.qso_one"/></hierarchy>'
+        with (patch.object(android, "form_xml", return_value=clean) as dump,
+              patch.object(android, "shell", side_effect=[
+                  app, app, app, "mCurrentFocus=null", app, app, app, app]) as shell,
+              patch.object(android.a, "sleep")):
+            await android.wait_after_submit()
+        self.assertEqual(dump.await_count, 4)
+        self.assertTrue(all(c.args[0].startswith("dumpsys ") for c in shell.await_args_list))
+
+    async def test_blocked_after_submission(self):
+        with (patch.object(android, "form_xml") as dump,
+              patch.object(android, "shell", return_value=" u0 com.android.permissioncontroller/.Foo"),
+              patch.object(android.a, "sleep")):
+            with self.assertRaisesRegex(android.Problem, "Permission controller"):
+                await android.wait_after_submit()
+        dump.assert_not_awaited()
+
+    async def test_overlay_blocks_sharing(self):
+        xml = ('<hierarchy><node package="com.qsoone.qso_one"/>'
+               '<node package="other" clickable="true"/></hierarchy>')
+        with (patch.object(android, "form_xml", return_value=xml),
+              patch.object(android, "shell", return_value=" u0 com.qsoone.qso_one/.MainActivity"),
+              patch.object(android.a, "sleep")):
+            with self.assertRaisesRegex(android.Problem, "Obscured screen"):
+                await android.wait_after_submit()
+
     def test_private_errors(self):
         with self.assertLogs(level="WARNING") as logs:
             error = station.login_failure(android.Problem("sensitive-example"), "email")
