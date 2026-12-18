@@ -206,11 +206,12 @@ def target(node):
     return (x + r) // 2, (y + b) // 2
 
 
-async def form_xml():
-    return await shell("""umask 077
+async def form_xml(*, windows=False):
+    option = "--windows " if windows else ""
+    return await shell(f"""umask 077
 f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
-uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """, 6)
+uiautomator dump {option}"$f" >/dev/null 2>&1 && cat "$f" """, 6)
 
 
 async def login_screen():
@@ -290,42 +291,61 @@ def focus_problem(focus):
     return "Other window"
 
 
+GRANT_WINDOW = re.compile(
+    r"\s(?P<pkg>com\.(?:google\.)?android\.permissioncontroller)/"
+    r"(?:com\.(?:google\.)?android\.permissioncontroller)?"
+    r"\.permission\.ui\.GrantPermissionsActivity(?=[}\s]|$)"
+)
+
+
 async def wait_after_submit():
     # A window change can occur between a UI dump and dumpsys. Require
     # matching foreground checks around each of two consecutive clean dumps.
     check = "dumpsys window | grep mCurrentFocus"
-    clean = 0
+    previous = None
     reason = "Sign-in not confirmed"
     for _ in range(12):
         await a.sleep(.65)
         try:
-            blocked = focus_problem(await shell(check, 3))
-            if not blocked:
-                tree = ET.fromstring(await form_xml())
-                blocked = focus_problem(await shell(check, 3))
-            if blocked:
+            focus = await shell(check, 3)
+            grant = GRANT_WINDOW.search(focus)
+            blocked = focus_problem(focus)
+            if blocked and not grant:
                 reason = blocked
-                clean = 0
+                previous = None
+                continue
+            # A permission dialog can cover another window. Inspect all accessible
+            # windows before handoff, without tapping or choosing a permission.
+            xml = await form_xml(windows=True) if grant else await form_xml()
+            tree = ET.fromstring(xml)
+            if await shell(check, 3) != focus:
+                reason = "Window transition"
+                previous = None
                 continue
         except (ET.ParseError, TimeoutError):
             reason = "Screen unavailable"
-            clean = 0
+            previous = None
             continue
+        owner = grant["pkg"] if grant else PKG
+        allowed = {PKG, owner}
+        if grant:
+            # The multi-window dump also includes Android's navigation bars.
+            allowed.add("com.android.systemui")
         nodes = list(tree.iter("node"))
-        if not any(n.get("package") == PKG for n in nodes) or any(
-                n.get("package") != PKG and n.get("clickable") == "true" for n in nodes):
+        if not any(n.get("package") == owner for n in nodes) or any(
+                n.get("package") not in allowed and n.get("clickable") == "true" for n in nodes):
             reason = "Obscured screen"
-            clean = 0
+            previous = None
             continue
         if any(n.get("password") == "true" or n.get("editable") == "true" or
                n.get("class", "").endswith("EditText") or
                (n.get("text") or n.get("content-desc")) in {"Show password", "Sign in to your account"}
                for n in nodes):
             reason = "Sign-in not confirmed"
-            clean = 0
+            previous = None
             continue
-        clean += 1
-        if clean == 2:
+        if previous == focus:
             return
+        previous = focus
         reason = "Screen unstable"
     raise Problem(reason)

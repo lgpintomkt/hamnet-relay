@@ -200,3 +200,38 @@ class API(test_access.AioHTTPTestCase):
                 self.assertEqual(start.await_args.args[0][station.LOGIN_TOKEN],(token,b"rev"))
             with patch.object(station,"REQUIRE_OTP",True):
                 self.assertEqual((await self.client.get("/session",headers=headers)).status,403)
+
+
+class PermissionHandoff(unittest.IsolatedAsyncioTestCase):
+    focus = ("mCurrentFocus=Window{73144ae u0 com.android.permissioncontroller/"
+             "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}")
+    dialog = '<node package="com.android.permissioncontroller" clickable="true"/>'
+
+    async def test_real_grant_window_hands_off_without_input(self):
+        xml = ('<displays>' + self.dialog + '<node package="com.qsoone.qso_one"/>'
+               '<node package="com.android.systemui" clickable="true"/></displays>')
+        with (patch.object(android, "shell", return_value=self.focus) as shell,
+              patch.object(android, "form_xml", return_value=xml) as dump,
+              patch.object(android.a, "sleep")):
+            await android.wait_after_submit()
+        self.assertEqual(dump.await_count, 2)
+        self.assertTrue(all(c.kwargs == {"windows": True} for c in dump.await_args_list))
+        self.assertTrue(all(c.args[0].startswith("dumpsys ") for c in shell.await_args_list))
+
+    async def test_permission_over_login_stays_private(self):
+        xml = ('<displays>' + self.dialog +
+               '<node package="com.qsoone.qso_one" password="true"/></displays>')
+        with (patch.object(android, "shell", return_value=self.focus),
+              patch.object(android, "form_xml", return_value=xml),
+              patch.object(android.a, "sleep")):
+            with self.assertRaisesRegex(android.Problem, "Sign-in not confirmed"):
+                await android.wait_after_submit()
+
+    async def test_app_and_dialog_do_not_count_as_two_stable_reads(self):
+        app = " u0 com.qsoone.qso_one/.MainActivity"
+        with (patch.object(android, "shell", side_effect=[app, app] + [self.focus]*4),
+              patch.object(android, "form_xml", side_effect=[
+                  '<node package="com.qsoone.qso_one"/>', self.dialog, self.dialog]) as dump,
+              patch.object(android.a, "sleep")):
+            await android.wait_after_submit()
+        self.assertEqual(dump.await_count, 3)
