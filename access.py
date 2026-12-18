@@ -63,6 +63,8 @@ class Registry:
                 token TEXT PRIMARY KEY, call TEXT NOT NULL, code TEXT UNIQUE,
                 expires INTEGER, created INTEGER NOT NULL)""")
             db.execute("CREATE TABLE IF NOT EXISTS profiles (owner TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
+            import enrollment
+            enrollment.initialize(db)
             db.execute("CREATE TABLE IF NOT EXISTS qso_login (owner TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
             db.execute("""CREATE TRIGGER IF NOT EXISTS clear_login AFTER DELETE ON browsers
                           BEGIN DELETE FROM qso_login WHERE owner=OLD.token; END""")
@@ -82,6 +84,8 @@ class Registry:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM browsers WHERE expires <= ?", (int(time.time()),))
+            db.execute("DELETE FROM enrollments WHERE until_ts <= ? AND record IS NULL", (int(time.time()),))
+            db.execute("UPDATE enrollments SET pending=NULL,until_ts=NULL WHERE until_ts <= ?", (int(time.time()),))
             yield db
 
     @staticmethod

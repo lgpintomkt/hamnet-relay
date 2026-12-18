@@ -15,6 +15,7 @@ from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
 
 import access
 import profiles
+import enrollment
 import android
 from android import Problem
 
@@ -508,7 +509,8 @@ async def display_keyboard(data):
 
 AUTO_LOGIN = (os.getenv("RELAY_AUTO_LOGIN") == "1" and not SAVE_ENABLED
               and os.getenv("RELAY_DIALOG_PROBE") != "1")
-LOGIN_TOKEN = web.ResponseKey("login_token", str) if hasattr(web, "ResponseKey") else "login_token"
+REQUIRE_OTP = os.getenv("RELAY_REQUIRE_OTP") == "1"
+LOGIN_TOKEN = web.ResponseKey("login_token", tuple) if hasattr(web, "ResponseKey") else "login_token"
 ONBOARDING = web.ResponseKey("onboarding", str) if hasattr(web, "ResponseKey") else "onboarding"
 
 
@@ -525,14 +527,14 @@ async def screen_loop(ws):
     await a.wait_for(android.prepare(notify, licensed=licensed,
                                      private=(choices != "include") if licensed else None), 60)
     login = ws.get(LOGIN_TOKEN)
-    if AUTO_LOGIN and isinstance(login, str) and licensed:
+    if AUTO_LOGIN and isinstance(login, tuple) and licensed:
         await notify("Checking the QSO One sign-in screen")
         try:
-            async with a.timeout(36):
-                await android.sign_in(lambda: profiles.login(ACCESS, login, "read"),
+            async with a.timeout(55):
+                await android.sign_in(lambda: enrollment.credentials(ACCESS, *login),
                                       display_keyboard, notify)
         except (Problem, TimeoutError, OSError, a.IncompleteReadError):
-            raise Problem("Automatic sign-in stopped. Reconnect with auto login off to sign in manually.") from None
+            raise Problem("Auto login stopped before sharing the screen. Check setup and enrollment.") from None
     if os.getenv("RELAY_FAST_UI") == "1":
         try:
             await android.shell("settings put global window_animation_scale 0 && "
@@ -806,26 +808,24 @@ async def browser_access(req):
     token = req.cookies.get(access.COOKIE, "")
     if req.method == "GET":
         state = ACCESS.state(token)
+        state["requireOtp"] = REQUIRE_OTP
         if AUTO_LOGIN and ACCESS.remember and state["status"] == "approved":
             state["autoLogin"] = True
-            state["hasLogin"] = profiles.login(ACCESS, token, "status")
+            state["hasLogin"] = enrollment.status(ACCESS, token)
+            state["browserRef"] = access.digest(token)[:16]
+            with ACCESS.transaction() as db:
+                state["legacyLogin"] = bool(db.execute("SELECT 1 FROM qso_login WHERE owner=?",
+                                                        (access.digest(token),)).fetchone())
         if SAVE_ENABLED and ACCESS.remember and state["status"] == "approved":
             state["profiles"] = True
             state["saved"] = profiles.status(ACCESS, token)
         return web.json_response({"enabled": True, **ACCESS.public, **state})
     if req.headers.get("Origin") != "http://" + req.host or req.content_type != "application/json":
         raise web.HTTPForbidden()
-    if req.path in ("/access/save-login", "/access/remove-login"):
-        if not AUTO_LOGIN or not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
+    if req.path == "/access/remove-login":
+        if not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
             raise web.HTTPForbidden()
-        if req.path == "/access/remove-login":
-            profiles.login(ACCESS, token, "delete")
-        else:
-            try:
-                data = await req.json()
-                profiles.login(ACCESS, token, "save", data)
-            except (ValueError, TypeError):
-                return web.json_response({"error": "Use a valid email and a password of 1–128 printable ASCII characters."}, status=400)
+        enrollment.status(ACCESS, token, delete=True)
         return web.json_response({"ok": True})
     if req.path == "/access/delete-profile":
         if not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
@@ -853,6 +853,11 @@ async def browser_access(req):
 async def station(request):
     origin = request.headers.get("Origin", "")
     remote = via_tunnel(request)
+    otp_session = request.path == "/otp-session"
+    if otp_session and not (remote and AUTO_LOGIN and ACCESS and ACCESS.remember):
+        raise web.HTTPForbidden()
+    if remote and REQUIRE_OTP and not otp_session:
+        raise web.HTTPForbidden()
     if request.path == "/profile-session" and not (
             remote and SAVE_ENABLED and ACCESS and ACCESS.remember):
         raise web.HTTPForbidden()
@@ -884,10 +889,17 @@ async def station(request):
                             raise Problem("Profile saving unavailable.")
                         ws[PROFILE_TOKEN] = request.cookies[access.COOKIE]
                     ws[ONBOARDING] = request.query.get("setup", "")
-                    if (AUTO_LOGIN and ACCESS.remember and request.path == "/session"
-                            and ws[ONBOARDING] in ("include", "exclude")
-                            and request.query.get("login") == "1"):
-                        ws[LOGIN_TOKEN] = request.cookies[access.COOKIE]
+                    if otp_session:
+                        if ws[ONBOARDING] not in ("include", "exclude"):
+                            raise Problem("Confirm your licence first.")
+                        token = request.cookies[access.COOKIE]
+                        message = await ws.receive(timeout=8)
+                        if message.type != WSMsgType.TEXT or len(message.data) > 6:
+                            raise Problem("Enter a six-digit authenticator code.")
+                        revision = enrollment.authorize(ACCESS, token, message.data)
+                        ws[LOGIN_TOKEN] = (token, revision)
+                    elif request.query.get("login"):
+                        raise Problem("Reload WebDV to use authenticator sign-in.")
                     await fresh_session(ws, remote=True)
                 else:
                     await fresh_session(ws)
@@ -962,7 +974,7 @@ def build():
     app.router.add_get("/audio-status", audio_status)
     app.router.add_get("/bridge", station_bridge)
     app.router.add_get("/voice", operator_voice)
-    app.router.add_post("/access/save-login", browser_access)
+    app.router.add_get("/otp-session", station)
     app.router.add_post("/access/remove-login", browser_access)
     app.router.add_post("/access/delete-profile", browser_access)
     app.router.add_get("/profile-session", station)

@@ -4,7 +4,7 @@ from xml.etree import ElementTree as ET
 
 import access
 import android
-import profiles
+import enrollment
 import station
 import test_access
 
@@ -27,7 +27,8 @@ class Login(unittest.IsolatedAsyncioTestCase):
     async def test_one_sign_in(self):
         email = "test@example.invalid"
         keyboard = AsyncMock(return_value=True)
-        with (patch.object(android, "login_screen", side_effect=[
+        with (patch.object(android, "form_xml", return_value='<hierarchy><node package="com.qsoone.qso_one"/></hierarchy>'),
+              patch.object(android, "login_screen", side_effect=[
                 page(), page(focus=0), page(email), page(email, 1), page(email)]),
               patch.object(android, "shell", return_value=" u0 com.qsoone.qso_one/.MainActivity") as shell,
               patch.object(android.a, "sleep")):
@@ -41,30 +42,76 @@ class Login(unittest.IsolatedAsyncioTestCase):
         with (patch.object(android, "login_screen", side_effect=[None, page(), page(focus=1)]),
               patch.object(android, "shell", return_value=" u0 com.qsoone.qso_one/.MainActivity"),
               patch.object(android.a, "sleep")):
-            await android.sign_in(load, AsyncMock(), AsyncMock())
+            with self.assertRaises(android.Problem):
+                await android.sign_in(load, AsyncMock(), AsyncMock())
             with self.assertRaises(android.Problem):
                 await android.sign_in(load, AsyncMock(), AsyncMock())
         load.assert_not_called()
 
 
+import base64
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.twofactor.totp import TOTP
+
+
+def browser_reply(doc):
+    # Execute the actual offline page logic against a synthetic account using Node Web Crypto.
+    script = doc.decode().split("<script>")[-1].split("</script>")[0].rsplit("init();", 1)[0]
+    js = script + """
+(async()=>{
+  const secret = bytes("12345678901234567890");
+  if (await totp(secret,59000)!=="287082") throw Error("TOTP vector");
+  const reply=await encryptRecord({tag:cfg.tag,call:cfg.call,email:"one@example.invalid",
+    password:"test word",seed:base32(secret)});
+  process.stdout.write(reply);
+})();"""
+    return subprocess.check_output(["node", "--experimental-global-webcrypto", "-e", js])
+
+
+@unittest.skipUnless(shutil.which("node"), "requires Node 20+")
 class Storage(unittest.TestCase):
     setUp = test_access.RegistryTests.setUp
 
-    def test_isolation_and_revocation(self):
-        def approve():
-            key, state = self.store.request("", "CT1ABC")
-            self.store.command(["approve", state["code"]])
-            return key
-        token, other = approve(), approve()
-        data = {"email": "test@example.invalid", "password": "special $%!&"}
-        profiles.login(self.store, token, "save", data)
-        self.assertFalse(profiles.login(self.store, other, "status"))
-        self.assertEqual(profiles.login(self.store, token, "read"), list(data.values()))
-        for value in data.values():
-            self.assertNotIn(value.encode(), self.db.read_bytes())
+    def test_roundtrip(self):
+        self.enterContext(patch.object(enrollment,"KEY",Path(self.db).parent / "key"))
+        token, state = self.store.request("", "CT1ABC")
+        self.store.command(["approve",state["code"]])
+        tag = access.digest(token)[:16]
+        doc = enrollment.issue(self.store, tag, "CT1ABC")
+        self.assertNotIn(b"PRIVATE KEY", doc)
+        reply = browser_reply(doc)
+        self.assertNotIn(b"test word",reply)
+        fp = hashlib.sha256(reply).hexdigest()[:32]
+        with self.assertRaises(ValueError):
+            enrollment.accept(self.store,tag,reply,"0"*32)
+        enrollment.accept(self.store,tag,reply,fp)
+        with self.assertRaises(ValueError):
+            enrollment.accept(self.store,tag,reply,fp)
+        self.assertNotIn(b"test word",self.db.read_bytes())
+        now = int(time.time())+60
+        gen = TOTP(b"12345678901234567890",6,hashes.SHA1(),30)
+        with patch("time.time",return_value=now):
+            code = gen.generate(now).decode()
+            revision = enrollment.authorize(self.store,token,code)
+            self.assertEqual(enrollment.credentials(self.store,token,revision)[1],"test word")
+            with self.assertRaises(android.Problem):
+                enrollment.authorize(self.store,token,code)
+            for _ in range(4):
+                with self.assertRaises(android.Problem):
+                    enrollment.authorize(self.store,token,"bad")
+        with patch("time.time",return_value=now+30):
+            with self.assertRaisesRegex(android.Problem,"locked"):
+                enrollment.authorize(self.store,token,gen.generate(now+30).decode())
         self.store.forget(token)
-        with self.store.transaction() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM qso_login").fetchone()[0], 0)
+        with self.assertRaises(android.Problem):
+            enrollment.credentials(self.store,token,revision)
 
 
 class API(test_access.AioHTTPTestCase):
@@ -72,24 +119,23 @@ class API(test_access.AioHTTPTestCase):
     host = test_access.AccessTests.host
     headers = test_access.AccessTests.headers
 
-    async def test_login_opt_in(self):
-        self.enterContext(patch.object(station, "AUTO_LOGIN", True))
+    async def test_login(self):
+        self.enterContext(patch.object(station,"AUTO_LOGIN",True))
         token, state = self.store.request("", "CT1ABC")
-        h = dict(self.headers, Cookie=access.COOKIE + "=" + token)
-        data = {"email": "operator@example.invalid", "password": "special $%!&"}
-        async def post():
-            return await self.client.post("/access/save-login", headers=h, json=data)
-        self.assertEqual((await post()).status, 403)
-        self.store.command(["approve", state["code"]])
-        self.assertEqual((await post()).status, 200)
-        result = await (await self.client.get("/access", headers=h)).json()
-        self.assertTrue(result["hasLogin"])
-        self.assertNotIn(data["password"], str(result))
-        with patch.object(station, "fresh_session") as start:
-            for query, expected in [("?setup=exclude", None), ("?login=1", None),
-                                    ("?setup=exclude&login=1", token)]:
-                async with await self.client.ws_connect("/session" + query, headers=h) as ws:
+        self.store.command(["approve",state["code"]])
+        headers = dict(self.headers, Cookie=access.COOKIE + "=" + token)
+        result = await self.client.post("/access/save-login",headers=headers,json={})
+        self.assertIn(result.status,(404,405))
+        with patch.object(station,"fresh_session") as start:
+            async with await self.client.ws_connect("/otp-session?setup=exclude",headers=headers) as ws:
+                await ws.send_str("123456")
+                self.assertIn("error",await ws.receive_json())
+            start.assert_not_awaited()
+            with patch.object(enrollment,"authorize",return_value=b"rev") as verify:
+                async with await self.client.ws_connect("/otp-session?setup=exclude",headers=headers) as ws:
+                    await ws.send_str("123456")
                     await ws.receive()
-                self.assertEqual(start.await_args.args[0].get(station.LOGIN_TOKEN), expected)
-        await self.client.post("/access/remove-login", headers=h, json={})
-        self.assertFalse(profiles.login(self.store, token, "status"))
+                verify.assert_called_once_with(self.store,token,"123456")
+                self.assertEqual(start.await_args.args[0][station.LOGIN_TOKEN],(token,b"rev"))
+            with patch.object(station,"REQUIRE_OTP",True):
+                self.assertEqual((await self.client.get("/session",headers=headers)).status,403)

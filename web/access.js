@@ -6,20 +6,22 @@ window.stationAccess = function (connect) {
   const input = get("callsign"), intro = get("intro"), panel = get("contacts");
   let status, timer, code, working = false;
   const licensed = get("licensed"), privacy = get("include-diag");
-  const auto = get("auto-use"), email = get("qso-email"), pass = get("qso-pass");
+  const auto = get("auto-use"), otp = get("qso-otp");
+  let required = false;
   let saved = false;
   function resetLogin() {
     auto.checked = false;
-    pass.value = email.value = "";
+    otp.value = "";
   }
   if (auto) auto.onchange = syncSetup;
   function syncSetup() {
     privacy.disabled = !licensed.checked;
     if (privacy.disabled) privacy.checked = false;
     if (auto) {
-      auto.disabled = !licensed.checked || get("auto-box").hidden;
+      auto.disabled = !licensed.checked || !saved || get("auto-box").hidden;
       if (auto.disabled || !auto.checked) resetLogin();
-      get("auto-fields").hidden = !auto.checked || saved;
+      get("auto-fields").hidden = !auto.checked || !saved;
+      get("manual-warning").hidden = required || !!(auto.checked && saved) || status !== "approved";
     }
     get("setup-hint").textContent = !licensed.checked
       ? "Confirm your licence above to enable the diagnostics option."
@@ -109,11 +111,15 @@ window.stationAccess = function (connect) {
     if (setup) {
       setup.hidden = status !== "approved";
       if (auto) {
+        required = !!data.requireOtp;
         get("auto-box").hidden = !data.autoLogin || setup.hidden;
+        get("enroll-help").hidden = !data.autoLogin || !!data.hasLogin;
+        get("browser-ref").textContent = data.browserRef || "";
         if (saved !== !!data.hasLogin || previous !== "approved") resetLogin();
         saved = !!data.hasLogin;
-        get("auto-caption").textContent = saved ? "Use saved QSO One login" : "Save login info and sign in";
-        get("remove-login").hidden = !saved;
+        get("auto-caption").textContent = saved ? "Use automatic login" : "Automatic login · enrollment required";
+        get("remove-login").hidden = !saved && !data.legacyLogin;
+        get("remove-login").textContent = saved ? "Delete saved login" : "Delete old HTTP login";
         syncSetup();
       }
       if (setup.hidden || previous !== "approved") {
@@ -124,6 +130,7 @@ window.stationAccess = function (connect) {
     const mic = get("join-mic");
     if (mic) mic.hidden = status !== "approved" || !window.canShareMic?.();
     main.firstChild.textContent = fresh ? "Request access " : "Connect ";
+    if (required && !pending && !fresh) main.firstChild.textContent = "Connect with authenticator ";
     forget.hidden = fresh;
     forget.textContent = pending ? "Cancel request" : "Forget this browser";
     panel.hidden = !pending;
@@ -148,6 +155,7 @@ window.stationAccess = function (connect) {
     if (working) return;
     working = true;
     // Keep the browser gesture for audio while rechecking access.
+    const requested = action === "connect" && !!auto?.checked;
     let mic;
     clearTimeout(timer);
     main.disabled = forget.disabled = true;
@@ -180,27 +188,22 @@ window.stationAccess = function (connect) {
         const box = get("save-login");
         const useProfile = !!(data.profiles && box?.checked);
         if (box) box.checked = false;
-        if (data.autoLogin && auto?.checked && !auto.disabled && !saved) {
-          if (!email.value || !email.checkValidity() || !pass.value) {
-            intro.textContent = "Enter your QSO One email and password.";
-            return;
-          }
-          const body = JSON.stringify({email:email.value.trim(), password:pass.value});
-          pass.value = "";
-          const result = await fetch("/access/save-login", {
-            method:"POST", headers:{"Content-Type":"application/json"}, body, redirect:"error"
-          });
-          if (!result.ok) {
-            intro.textContent = (await result.json()).error || "Could not save login.";
-            return;
-          }
-          saved = true;
-          email.value = "";
-          get("auto-fields").hidden = true;
-          get("remove-login").hidden = false;
-          get("auto-caption").textContent = "Use saved QSO One login";
+        const useOtp = data.autoLogin && saved && auto?.checked && !auto.disabled;
+        if (requested && !useOtp) {
+          intro.textContent = "Auto login is no longer available. Review your enrollment.";
+          return;
         }
-        connect(mic, useProfile);
+        if (required && !useOtp) {
+          intro.textContent = "This station requires automatic login. Confirm your licence and select automatic login.";
+          return;
+        }
+        if (useOtp && !/^[0-9]{6}$/.test(otp.value)) {
+          intro.textContent = "Enter the six-digit WebDV authenticator code.";
+          otp.focus();
+          return;
+        }
+        if (useOtp) connect(mic, false, otp.value);
+        else connect(mic, useProfile);
         mic = null;
       }
     } catch {

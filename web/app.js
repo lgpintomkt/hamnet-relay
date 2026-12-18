@@ -314,19 +314,24 @@ function onboardingQuery() {
   const license = $("#licensed"), privacy = $("#include-diag");
   const choice = license.checked ? (privacy.checked ? "include" : "exclude") : "";
   const login = $("#auto-use");
-  const use = choice && login?.checked && !login.disabled && !$("#auto-box").hidden;
+  if ($("#qso-otp")) $("#qso-otp").value = "";
   if (login) login.checked = false;
   license.checked = privacy.checked = false;
   license.onchange?.();
-  return choice ? "?setup=" + choice + (use ? "&login=1" : "") : "";
+  return choice ? "?setup=" + choice : "";
 }
 
-function startSignal(s) {
+function startSignal(s, code) {
   const ws = (s.ws = new WebSocket(
     (location.protocol === "https:" ? "wss://" : "ws://") +
       location.host +
-      (s.useProfile ? "/profile-session" : "/session") + onboardingQuery(),
+      (code ? "/otp-session" : s.useProfile ? "/profile-session" : "/session") + onboardingQuery(),
   ));
+  if (code) ws.onopen = () => {
+    ws.onopen = null;
+    if (valid(s)) ws.send(code);
+    code = null;
+  };
   ws.onclose = () =>
     stop(s, "Connection lost. Check the station and try again.");
   let queue = Promise.resolve();
@@ -374,7 +379,7 @@ function startSignal(s) {
       .catch((e) => stop(s, e.message));
   };
 }
-function connect(mic, useProfile = false) {
+function connect(mic, useProfile = false, code = null) {
   if (current) return mic?.cancel?.();
   const s = (current = { useProfile: useProfile === true, progress: 0, candidates: [], keys: new Set() });
   if (mic?.cancel) s.joinMic = mic;
@@ -389,7 +394,7 @@ function connect(mic, useProfile = false) {
     s.useProfile ? 780000 : tunnel ? 455000 : 335000,
   );
   try {
-    startSignal(s);
+    startSignal(s, code);
   } catch (e) {
     stop(s, e.message);
   }
