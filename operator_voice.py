@@ -100,13 +100,13 @@ class Client(BaseHTTPRequestHandler):
                 data = data.replace(b'<div id="idle" hidden>', b'<div id="idle" hidden><a href="/mic-check.html">Test microphone</a>')
                 data = data.replace(b'<html lang="en">', b'<html lang="en" data-operator="voice">')
             return self.reply(data, TYPES[name.split(".")[-1]])
-        upgrade = self.path in ("/session", "/voice")
+        upgrade = self.path in ("/session", "/profile-session", "/voice")
         post = self.command == "POST"
         if post or upgrade:
             if self.headers.get("Origin") != "http://" + LOCAL:
                 return self.send_error(403)
         if post:
-            if (self.path not in ("/access/request", "/access/forget")
+            if (self.path not in ("/access/request", "/access/forget", "/access/delete-profile")
                     or self.headers.get_content_type() != "application/json"):
                 return self.send_error(403)
         elif not upgrade and self.path not in ("/access", "/health"):

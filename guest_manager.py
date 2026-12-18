@@ -1,5 +1,6 @@
 """Host-only, single-station supervisor. Each socket owns one disposable VM."""
 import logging
+import overlay_guest
 import os
 import re
 import select
@@ -32,7 +33,7 @@ def discard():
         run("rm", "-fv", ids)
 
 
-def launch(image, apk=None):
+def launch(image, apk=None, *, overlay=False):
     backend = run("compose", "ps", "-q", "backend")
     if not re.fullmatch("[a-f0-9]{12,64}", backend):
         raise RuntimeError("Expected one running Relay backend")
@@ -40,10 +41,14 @@ def launch(image, apk=None):
     if apk:
         options = ["--device", "/dev/vhost-net", "--device", "/dev/vhost-vsock",
                    "--mount", f"type=bind,src={apk},dst=/relay.apk,readonly"]
+    command = []
+    if overlay:
+        options.extend(["--entrypoint", "/bin/bash"])
+        command = ["-c", overlay_guest.BOOT]
     return run("run", "-d", "--pull=never", "--name", NAME, "--label", LABEL,
                "--network", "container:" + backend, "--device", "/dev/kvm",
                "--device", "/dev/net/tun", "--cap-add", "NET_ADMIN",
-               "--log-driver", "none", *options, image, timeout=60)
+               "--log-driver", "none", *options, image, *command, timeout=60)
 
 
 def ready(cid, device, apk=None):
@@ -131,6 +136,21 @@ class GuestServer(socketserver.UnixStreamServer):
 class Lease(socketserver.BaseRequestHandler):
     def handle(self):
         sock = self.request
+        if getattr(self.server, "overlays", False):
+            sock.settimeout(5)
+            kind = sock.recv(1)
+            sock.settimeout(None)
+            if kind == b"P":
+                self.server.standby = None
+                self.server.prepared = False
+                discard()
+                try:
+                    overlay_guest.lease(sock, self.server, launch, run)
+                finally:
+                    discard()
+                return
+            if kind != b"T":
+                return
         if select.select([sock], [], [], 0)[0]:
             return
         started = time.monotonic()
@@ -202,6 +222,7 @@ if __name__ == "__main__":
         if os.getenv("RELAY_WINLINK") == "1":
             from deploy.mail.gateway import start
             gateway = start()
+        server.overlays = os.getenv("RELAY_OVERLAYS") == "1"
         server.prewarm = os.getenv("RELAY_PREWARM") == "1"
         signal.signal(signal.SIGTERM, terminate)
         try:

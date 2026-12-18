@@ -134,7 +134,7 @@ window.startVoice = function (s, key) {
       track.onended = () => { if (s.track === track) mute(s); };
       talk.setAttribute("aria-pressed", "true");
       $("#talk span").textContent = "Mic on";
-      notice("Microphone shared. Hold QSO One’s PTT to talk.");
+      notice("Mic on. Switching tabs pauses it until you return.");
     } catch (e) {
       track?.stop();
       if (live()) {
@@ -172,5 +172,12 @@ window.startVoice = function (s, key) {
     close();
     notice("Audio link closed. Reconnect to restore audio.");
   };
-  s.voice = { close, activate, mute: () => { pending = null; pipe?.mute(); } };
+  s.voice = {
+    close, activate,
+    async resume() {
+      if (ctx?.state !== "running") await ctx.resume();
+      if (!ready || ctx?.state !== "running") throw Error("Voice unavailable");
+    },
+    mute: () => { pending = null; pipe?.mute(); },
+  };
 };
