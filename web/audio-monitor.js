@@ -33,7 +33,11 @@
         node("android-level").value = m.outputPeak;
         node("operator-count").textContent = m.mic + " packets · peak " + m.micPeak;
         node("android-count").textContent = m.output + " packets · peak " + m.outputPeak;
-        node("transport").textContent = "WebRTC packets to Android " + m.tx + " · from Android " + m.rx;
+        const d = state.display;
+        node("transport").textContent = "WebRTC packets to Android " + m.tx + " · from Android " + m.rx +
+          " · video decoded " + (m.decoded || 0) +
+          (d?.samples ? " · " + d.source + " " + d.captureMs + " ms · " + d.frames +
+            "/" + d.samples + " sent · " + Math.round(d.bytes / 1024) + " KiB · misses " + d.misses : "");
       }
     } catch {
       node("levels").hidden = true;
