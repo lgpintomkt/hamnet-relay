@@ -1,0 +1,1122 @@
+diff --git a/access.py b/access.py
+index 24b50e8068109df247fe8eb74111527354be34dd..b6cd35f1423de54025b1f8dcb3e26de23aa66e41 100644
+--- a/access.py
++++ b/access.py
+@@ -63,6 +63,13 @@ class Registry:
+                 token TEXT PRIMARY KEY, call TEXT NOT NULL, code TEXT UNIQUE,
+                 expires INTEGER, created INTEGER NOT NULL)""")
+             db.execute("CREATE TABLE IF NOT EXISTS profiles (owner TEXT PRIMARY KEY, sealed BLOB NOT NULL)")
++            db.execute("""CREATE TABLE IF NOT EXISTS overlay_blocks (
++                owner TEXT, generation BLOB, part INTEGER, data BLOB,
++                PRIMARY KEY(owner,generation,part)) WITHOUT ROWID""")
++            db.execute("""CREATE TRIGGER IF NOT EXISTS clear_overlay AFTER DELETE ON browsers
++                          BEGIN DELETE FROM overlay_blocks WHERE owner=OLD.token; END""")
++            db.execute("""CREATE TRIGGER IF NOT EXISTS delete_overlay AFTER DELETE ON profiles
++                          BEGIN DELETE FROM overlay_blocks WHERE owner=OLD.owner; END""")
+             db.execute("""CREATE TRIGGER IF NOT EXISTS clear_profile AFTER DELETE ON browsers
+                           BEGIN DELETE FROM profiles WHERE owner=OLD.token; END""")
+ 
+diff --git a/deploy/hamnet.yaml b/deploy/hamnet.yaml
+index 5358404da7095e06b4048c8a04525e217d38c046..ac538c00cdfa7e6e45525051195b8edef986ef8f 100644
+--- a/deploy/hamnet.yaml
++++ b/deploy/hamnet.yaml
+@@ -5,7 +5,7 @@ services:
+       - ./station.toml:/app/station.toml:ro
+     environment:
+       STATION_CONFIG: /app/station.toml
+-      RELAY_PROFILES: "${RELAY_PROFILES:-0}"
++      RELAY_OVERLAYS: "${RELAY_OVERLAYS:-0}"
+       RELAY_NOTIFICATIONS: "${RELAY_NOTIFICATIONS:-0}"
+       RELAY_AUTO_AUDIO: "${RELAY_AUTO_AUDIO:-0}"
+       HAMNET_HOST: "${HAMNET_HOST:-}"
+diff --git a/docs/operator-profiles.md b/docs/operator-profiles.md
+index 6e008c0b65713c6a9b234dd0416dac5ef6bfcdaa..c1aff6475fb1bd0b1b37a3dfce9a3db5eee2dc9f 100644
+--- a/docs/operator-profiles.md
++++ b/docs/operator-profiles.md
+@@ -1,54 +1,84 @@
+-# Experimental QSO One profiles
+-
+-Test only with your own disposable account, on a private device and trusted,
+-authenticated tunnel covering every HTTP and WebSocket hop. Relay's HAMNET
+-client still uses HTTP. This patch adds no TLS. Leave RELAY_PROFILES=0 for
+-other users until guest compatibility and isolation have been verified.
+-
+-## Privacy and storage
+-
+-With remember_browser=true an approved browser sees Save login info. It starts
+-unchecked on each connection. Check it to restore an existing profile and save
+-changes on Disconnect. Unchecked sessions do neither. Closing the tab before
+-Disconnect skips saving. Keep the tab open for confirmation. Delete saved login
+-and settings removes the backup. Forget this browser also removes approval.
+-
+-One compressed AES-256-GCM encrypted app backup per approval is stored in the
+-access database. The key derives from the random approval cookie. The database
+-stores its digest, not the cookie. The station can see plaintext during use.
+-Anyone with your browser or cookie can use the profile. Reapproval or the same
+-callsign on another device cannot recover it. Revocation and expiry cleanup
+-on registry access delete the associated row. Database backups may retain
+-encrypted copies. Disabling the feature does not erase existing data. Delete
+-before disabling or revoke approval. Limit 25 MiB per backup before compression.
+-
+-## Compatibility and rollout
+-
+-Android LocalTransport normally keeps its archive inside private storage.
+-The guest must permit the existing ADB process to read and write that test
+-archive. This is an implementation detail, not a portable Android API.
+-A successful reinstall in the same guest does not prove compatibility. A
+-preflight checks access before sign-in. If blocked, leave SELinux and device
+-protections intact and connect unchecked. Even a successful transfer may omit
+-credentials, preferences or Android keys. No container copies are saved.
+-
+-1. Merge the performance branch, apply the patch, run python3 -m unittest
+-   and node --test tests/*.cjs. Android and browser APIs are simulated.
+-2. Stop the manager and stack as usual during maintenance. Restart with
+-   your actual address and optional hostname. This rebuilds services.
+-
+-       sudo RELAY_PROFILES=1 RELAY_NOTIFICATIONS=1 RELAY_PREWARM=1 RELAY_DISPLAY=turbo RELAY_FAST_UI=1 bash wsl.sh hamnet YOUR_IP YOUR_HOSTNAME
+-
+-3. Check Save login info and connect. If blocked, record only the error.
+-   Never send cookies, credentials or backup data. Otherwise sign in, set
+-   a test preference, disconnect radio networks and press Relay Disconnect
+-   without signing out of QSO One.
+-4. Confirm the guest ID changes with docker ps. A second approved browser
+-   with the same callsign must have no saved profile. Verify an unchecked
+-   session in the first browser starts clean. Disconnect without saving.
+-5. Check Save login info again in the first browser. Verify login, settings,
+-   PTT, deletion and revocation. Roll back with RELAY_PROFILES=0.
+-
+-RELAY_NOTIFICATIONS=1 separately grants Android notification permission
+-for remote sessions. Both flags default off. Relay never accepts QSO One's
+-own reduced-protection credential-backup prompt.
++# Private Android disks on WSL (experimental)
++
++Use a separate test station or maintenance window. Keep this disabled for
++other operators until you have tested your exact Android image, radio setup,
++browser approval and network. Requires Python 3.11+ on the host. Use the same
++manager and backend revision. No change to your installed APK or clean image
++is required. Do not rebuild the Android image between tests.
++
++## Start
++
++1. Stop the previous manager via Ctrl+C, then run sudo bash wsl.sh stop.
++   Keep the same checkout and station configuration. Confirm sufficient real
++   free space on the Windows drive as well as in WSL.
++2. Check that the existing image contains the tools used for private sessions.
++   This command starts only a short offline shell. It does not boot Android.
++
++       sudo docker run --rm --pull=never --network none --entrypoint /bin/bash hamnet-relay-clean:wsl -ec 'test -x /relay-base/bin/launch_cvd && test -x /relay-base/bin/stop_cvd && tar --version | grep -q GNU && command -v gzip && echo "Tools present"'
++
++3. With remember_browser=true, launch using your usual address and optional
++   hostname. The new flag replaces RELAY_PROFILES. The normal start script
++   rebuilds the backend. Use a protected, authenticated tunnel end to end.
++   The HAMNET client still uses HTTP and WS and this patch does not add TLS.
++
++       sudo RELAY_OVERLAYS=1 RELAY_NOTIFICATIONS=1 RELAY_PREWARM=1 RELAY_DISPLAY=turbo RELAY_FAST_UI=1 bash wsl.sh hamnet YOUR_IP YOUR_HOSTNAME
++
++4. Use only your own approved test browser. Reload the PWA, closing older tabs.
++   Check Save login info. This discards the clean standby and boots a separate
++   private guest. The first boot installs the APK. Start with a harmless
++   preference before using an account. Disconnect radio networks, press
++   Disconnect in Relay, and keep the tab open until saving completes.
++5. The manager prints the private boot time and compressed disk size. Verify
++   the container ID changes with docker ps. Reconnect checked from the same
++   browser. Confirm the local preference survived. After this succeeds, try a
++   test login and check that authentication and audio survive another cycle.
++   QSO One can still expire or reject its own sessions.
++6. Confirm a second approved browser with the same callsign sees no profile.
++   Check the first browser with saving unchecked. Both must start clean.
++   Test cancellation, deletion, reboot and revocation before wider use.
++   For rollback stop the manager and stack and relaunch with RELAY_OVERLAYS=0.
++
++## Scope and safeguards
++
++The default remains unchecked each time. Unchecked sessions do not load or
++update saved disks and still use normal pre-warming. Private sessions use
++launch_cvd with a fixed HOME, unchanged flags and copy-on-write disks.
++A clean standby never becomes a private guest. A private guest is never
++reused as a standby. Standard Android LocalTransport is no longer involved.
++
++On explicit Disconnect the manager stops QSO One, writes a random test marker,
++syncs Android, stops Cuttlefish, and streams a sparse gzip tar of the dedicated
++Cuttlefish home. This includes writable Android disk state, settings, app data,
++messages, secrets and VM support files. It is not limited to QSO One. No Docker
++image, RAM dump or full container is saved. Extraction runs inside a new guest
++container only. The guest remains plaintext during use. stop_cvd is not a
++guarantee of filesystem consistency. The marker detects resets, not corruption
++of individual files or expiry of a login.
++
++The backend encrypts each chunk using AES-GCM with an independent per-save
++key derived from the approved browser cookie. Only authenticated chunks are
++sent for extraction. A small encrypted manifest selects the active generation
++after the entire stream succeeds. A cancelled save before commit leaves the
++old generation in place. If the tab closes after pressing Disconnect, reconnect
++to verify the outcome. A changed image, APK, launch configuration or missing
++marker blocks the session. Do not delete the old profile to troubleshoot.
++Legacy LocalTransport archives cannot be imported automatically.
++
++The station owner, anyone controlling the browser, or someone holding its
++cookie could access the profile. Never use a shared browser. Losing the cookie
++prevents recovery. Delete saved login and settings removes the profile while
++keeping approval. Forget this browser, revocation and expiry cleanup remove
++associated rows. Disabling overlays does not erase existing data. Database
++backups can retain encrypted copies.
++
++Limit 1 GiB compressed per generation. A replacement needs space for both
++generations plus SQLite overhead. Incomplete generations are pruned on the
++next private launch or revocation. Deleted SQLite pages can be reused but the
++file and WSL virtual disk may not shrink automatically. The guest disk free
++space check cannot predict Windows host exhaustion. Monitor both.
++
++Run python3 -m unittest and node --test tests/*.cjs. Tests use synthetic disk
++data and simulated guest operations. The tool check cannot establish whether
++your host image supports launching Cuttlefish directly, device registration,
++preserving overlays or resuming WebRTC. Capture manager errors if these fail.
++Never share the archive, access database, cookies or credentials.
+diff --git a/guest_manager.py b/guest_manager.py
+index 08a9491e2377de15aa10a5dc6b0a577197f9ccac..8a891e9268d606bae21cb170cf754b7b2931dc8b 100644
+--- a/guest_manager.py
++++ b/guest_manager.py
+@@ -1,5 +1,6 @@
+ """Host-only, single-station supervisor. Each socket owns one disposable VM."""
+ import logging
++import overlay_guest
+ import os
+ import re
+ import select
+@@ -32,7 +33,7 @@ def discard():
+         run("rm", "-fv", ids)
+ 
+ 
+-def launch(image, apk=None):
++def launch(image, apk=None, *, overlay=False):
+     backend = run("compose", "ps", "-q", "backend")
+     if not re.fullmatch("[a-f0-9]{12,64}", backend):
+         raise RuntimeError("Expected one running Relay backend")
+@@ -40,10 +41,14 @@ def launch(image, apk=None):
+     if apk:
+         options = ["--device", "/dev/vhost-net", "--device", "/dev/vhost-vsock",
+                    "--mount", f"type=bind,src={apk},dst=/relay.apk,readonly"]
++    command = []
++    if overlay:
++        options.extend(["--entrypoint", "/bin/bash"])
++        command = ["-c", overlay_guest.BOOT]
+     return run("run", "-d", "--pull=never", "--name", NAME, "--label", LABEL,
+                "--network", "container:" + backend, "--device", "/dev/kvm",
+                "--device", "/dev/net/tun", "--cap-add", "NET_ADMIN",
+-               "--log-driver", "none", *options, image, timeout=60)
++               "--log-driver", "none", *options, image, *command, timeout=60)
+ 
+ 
+ def ready(cid, device, apk=None):
+@@ -131,6 +136,21 @@ class GuestServer(socketserver.UnixStreamServer):
+ class Lease(socketserver.BaseRequestHandler):
+     def handle(self):
+         sock = self.request
++        if getattr(self.server, "overlays", False):
++            sock.settimeout(5)
++            kind = sock.recv(1)
++            sock.settimeout(None)
++            if kind == b"P":
++                self.server.standby = None
++                self.server.prepared = False
++                discard()
++                try:
++                    overlay_guest.lease(sock, self.server, launch, run)
++                finally:
++                    discard()
++                return
++            if kind != b"T":
++                return
+         if select.select([sock], [], [], 0)[0]:
+             return
+         started = time.monotonic()
+@@ -202,6 +222,7 @@ if __name__ == "__main__":
+         if os.getenv("RELAY_WINLINK") == "1":
+             from deploy.mail.gateway import start
+             gateway = start()
++        server.overlays = os.getenv("RELAY_OVERLAYS") == "1"
+         server.prewarm = os.getenv("RELAY_PREWARM") == "1"
+         signal.signal(signal.SIGTERM, terminate)
+         try:
+diff --git a/overlay_guest.py b/overlay_guest.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..97adaabf941966efa808f8c0219298add69ca2d3
+--- /dev/null
++++ b/overlay_guest.py
+@@ -0,0 +1,170 @@
++"""One private Cuttlefish home per disposable Docker lease, never unpacked on the host."""
++import hashlib
++import secrets
++import select
++import subprocess
++import time
++
++CHUNK = 1024 * 1024
++MAX = 1024 * CHUNK
++HOME = "/relay-home"
++ADB = ["/relay-base/bin/adb", "-s", "127.0.0.1:6520"]
++BOOT = r"""
++set -euo pipefail
++/root/run_services.sh &
++services=$!
++for i in {1..60}; do
++    kill -0 "$services"
++    if (echo >/dev/tcp/127.0.0.1/1443) 2>/dev/null; then break; fi
++    sleep 1
++done
++mkdir -p /relay-home
++cd /relay-home
++while [[ ! -f /run/start-overlay ]]; do sleep .25; done
++export HOME=/relay-home ANDROID_HOST_OUT=/relay-base ANDROID_PRODUCT_OUT=/relay-base
++export CUTTLEFISH_INSTANCE=1
++/relay-base/bin/launch_cvd --daemon --resume=true --use_overlay=true \
++    --system_image_dir=/relay-base --start_webrtc=true --report_anonymous_usage_stats=n
++touch /run/overlay-started
++wait "$services"
++"""
++STOP = """set -eu
++cd /relay-home
++export HOME=/relay-home ANDROID_HOST_OUT=/relay-base ANDROID_PRODUCT_OUT=/relay-base
++export CUTTLEFISH_INSTANCE=1
++/relay-base/bin/stop_cvd
++test -s cuttlefish/instances/cvd-1/overlay.img
++"""
++PACK = """set -eo pipefail
++cd /relay-home
++tar --sparse --exclude=logs --exclude='*.log' --exclude='*.sock' \
++    --exclude='*.fifo' -cf - . | gzip -1
++"""
++
++
++def exact(sock, length):
++    data = bytearray()
++    while len(data) < length:
++        part = sock.recv(length - len(data))
++        if not part:
++            raise EOFError("Guest lease lost")
++        data.extend(part)
++    return bytes(data)
++
++
++def receive(sock, sink):
++    total = 0
++    while True:
++        n = int.from_bytes(exact(sock, 4), "big")
++        if not n:
++            return total
++        total += n
++        if n > CHUNK or total > MAX:
++            raise ValueError("Invalid overlay size")
++        sink.write(exact(sock, n))
++
++
++def stream(sock, cid, restore):
++    args = (["-i", cid, "tar", "-xzf", "-", "-C", HOME] if restore else
++            [cid, "bash", "-c", PACK])
++    with subprocess.Popen(["docker", "exec", *args],
++                          stdin=subprocess.PIPE if restore else subprocess.DEVNULL,
++                          stdout=subprocess.DEVNULL if restore else subprocess.PIPE) as proc:
++        try:
++            if restore:
++                if not receive(sock, proc.stdin):
++                    raise ValueError("Empty profile")
++                proc.stdin.close()
++            else:
++                size = 0
++                while part := proc.stdout.read(CHUNK):
++                    size += len(part)
++                    if size > MAX:
++                        raise ValueError("Overlay over limit")
++                    sock.sendall(len(part).to_bytes(4, "big") + part)
++                if not size:
++                    raise ValueError("Empty archive")
++            if proc.wait(timeout=45):
++                raise RuntimeError("Cuttlefish archive transfer failed")
++            if not restore:
++                print(f"Compressed Android disk {size / CHUNK:.1f} MiB", flush=True)
++                sock.sendall(bytes(4))  # Commit only after tar and gzip succeed.
++        finally:
++            if proc.poll() is None:
++                proc.kill()
++
++
++def fingerprint(image, apk):
++    with open(apk, "rb") as f:
++        digest = hashlib.file_digest(f, "sha256").digest()
++    return hashlib.sha256(b"overlay-1" + image.encode() + digest + BOOT.encode()).digest()
++
++
++def lease(sock, server, launch, run):
++    if not server.apk:
++        raise RuntimeError("Overlay sessions require the WSL APK")
++    started = time.monotonic()
++    sock.settimeout(180)
++    sock.sendall(fingerprint(server.image, server.apk))
++    mode = exact(sock, 1)
++    if mode not in (b"N", b"R"):
++        raise ValueError("Unknown overlay mode")
++    print("Starting private disk", "restore" if mode == b"R" else "new", flush=True)
++    cid = launch(server.image, server.apk, overlay=True)
++
++    def call(*args, timeout=15):
++        return run("exec", cid, *args, timeout=timeout)
++
++    def shell(*args):
++        return call(*ADB, "shell", *args)
++
++    call("mkdir", "-p", HOME)
++    call("bash", "-ec", "test -x /relay-base/bin/launch_cvd && test -x /relay-base/bin/stop_cvd && "
++         "tar --version | grep -q GNU && command -v gzip >/dev/null")
++    if mode == b"R":
++        stream(sock, cid, True)
++    call("touch", "/run/start-overlay")
++    deadline = time.monotonic() + 300
++    while time.monotonic() < deadline:
++        if select.select([sock], [], [], 1)[0]:
++            return
++        if run("inspect", "-f", "{{.State.Running}}", cid) != "true":
++            raise RuntimeError("Overlay guest stopped during boot")
++        try:
++            call("test", "-f", "/run/overlay-started")
++            call(ADB[0], "connect", ADB[2])
++            if shell("getprop", "sys.boot_completed") == "1":
++                break
++        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
++            continue
++    else:
++        raise TimeoutError("Overlay guest boot timed out")
++
++    call("test", "-s", HOME + "/cuttlefish/instances/cvd-1/overlay.img")
++    marker = "/data/local/tmp/relay-generation"
++    if mode == b"N":
++        if "Success" not in call(*ADB, "install", "/relay.apk", timeout=90):
++            raise RuntimeError("QSO One install failed")
++        call(*ADB, "shell", "pm", "grant", "com.qsoone.qso_one", "android.permission.RECORD_AUDIO")
++    else:
++        # A Cuttlefish reset must never silently replace a saved disk.
++        expected = call("cat", HOME + "/generation")
++        if len(expected) != 64 or shell("cat", marker) != expected:
++            raise RuntimeError("Restored Android disk did not match generation")
++    if not shell("pm", "path", "com.qsoone.qso_one").startswith("package:"):
++        raise RuntimeError("QSO One missing")
++    print(f"Private Android ready in {time.monotonic() - started:.1f}s", flush=True)
++    sock.sendall(b"READY\n")
++    sock.settimeout(None)
++    if sock.recv(1) != b"S":
++        return
++    sock.settimeout(180)
++    shell("am", "force-stop", "com.qsoone.qso_one")
++    generation = secrets.token_hex(32)
++    call("bash", "-c", f"echo {generation} > {HOME}/generation")
++    shell(f"echo {generation} > {marker}")
++    if shell("cat", marker) != generation:
++        raise RuntimeError("Could not verify disk marker")
++    shell("sync")
++    call("bash", "-c", STOP, timeout=90)
++    stream(sock, cid, False)
+diff --git a/profiles.py b/profiles.py
+index 5b6cd6ed926fb96a2a516c6802a3d5aa57553b3c..4ef93ed80f7c50577831d45147d3a906d846e861 100644
+--- a/profiles.py
++++ b/profiles.py
+@@ -1,19 +1,18 @@
+ """Opt-in, single-browser QSO One backups. No password or token parsing."""
+ import asyncio
+-import hashlib
+ import hmac
++import shutil
++from pathlib import Path
+ import os
+-import re
+ import zlib
+ 
+-import android
+-from android import Problem, PKG
++import access
+ 
+-LIMIT = 25 * 1024 * 1024
+-TRANSPORT = "com.android.localtransport/.LocalTransport"
+-# Android's debug LocalTransport full-backup archive. Never handle app-private
+-# files, key stores, other packages or archives supplied by the browser.
+-ARCHIVE = "/data/user/0/com.android.localtransport/files/1/_full/" + PKG
++from android import Problem
++
++LIMIT = 4096  # encrypted manifest, not the disk content
++CHUNK = 1024 * 1024
++MAX = 1024 * CHUNK
+ 
+ 
+ def approved(db, registry, token):
+@@ -22,7 +21,6 @@ def approved(db, registry, token):
+ 
+ 
+ def status(registry, token, *, delete=False):
+-    import access
+     with registry.transaction() as db:
+         approved(db, registry, token)
+         key = (access.digest(token),)
+@@ -38,7 +36,6 @@ def cipher(token):
+ 
+ 
+ def save(registry, token, raw):
+-    import access
+     if not 0 < len(raw) <= LIMIT:
+         raise Problem("Empty or oversized Android backup.")
+     owner = access.digest(token)
+@@ -46,11 +43,10 @@ def save(registry, token, raw):
+     sealed = nonce + cipher(token).encrypt(nonce, zlib.compress(raw, 1), owner.encode())
+     with registry.transaction() as db:
+         approved(db, registry, token)
+-        db.execute("INSERT OR REPLACE INTO profiles VALUES (?,?)", (owner, sealed))
++        db.execute("INSERT INTO profiles VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET sealed=excluded.sealed", (owner, sealed))
+ 
+ 
+ def load(registry, token):
+-    import access
+     owner = access.digest(token)
+     with registry.transaction() as db:
+         approved(db, registry, token)
+@@ -69,88 +65,85 @@ def load(registry, token):
+     raise Problem("Saved profile unreadable. Connect unchecked or delete it.")
+ 
+ 
+-async def local():
+-    lines = (await android.shell("bmgr list transports")).splitlines()
+-    if [line.strip() for line in lines if line.strip()] != ["* " + TRANSPORT]:
+-        raise Problem("Profiles require Android LocalTransport only.")
+-    if "currently disabled" not in await android.shell("bmgr enabled"):
+-        raise Problem("Use a fresh guest with backup disabled.")
+-
+-
+-async def backup(package):
+-    result = await android.shell("bmgr backupnow " + package, 90)
+-    if f"Package {package} with result: Success" not in result:
+-        raise Problem("Android did not confirm the requested local backup.")
+-
+-
+-class TransferUnavailable(Problem):
+-    """The clean guest failed preflight before any profile was applied."""
++def block_key(token, generation):
++    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
++    return AESGCM(hmac.digest(token.encode(), b"Relay disk v1" + generation, "sha256"))
+ 
+ 
+-async def check_transport():
+-    await local()
+-    # Do not let an operator sign in expecting persistence on an unsupported image.
+-    directory = ARCHIVE.rsplit("/", 1)[0]
+-    try:
+-        await android.shell("bmgr enable true")
+-        await backup("@pm@")
+-        result = await android.shell(f"test -r {directory} && test -w {directory} && "
+-                                     f"test -x {directory} && echo READY")
+-        if result != "READY":
+-            raise TransferUnavailable("Android backup transfer unavailable on this guest. "
+-                          "Uncheck Save login info to continue without saving.")
+-    finally:
+-        await android.shell("bmgr enable false")
+-
+-
+-async def transfer(raw=None):
+-    """Use only the system's opaque full backup on a station-owned debug guest."""
+-    await local()
++def block(registry, token, generation, index, data=None):
++    owner = access.digest(token)
++    nonce = index.to_bytes(12, "big")
++    key = block_key(token, generation)
++    with registry.transaction() as db:
++        approved(db, registry, token)
++        args = (owner, generation, index)
++        if data is not None:
++            db.execute("INSERT INTO overlay_blocks VALUES (?,?,?,?)",
++                       (*args, key.encrypt(nonce, data, owner.encode())))
++            return
++        row = db.execute("SELECT data FROM overlay_blocks WHERE owner=? AND generation=? AND part=?", args).fetchone()
++    if row is None:
++        raise Problem("Profile incomplete. Previous disk kept.")
++    return key.decrypt(nonce, row[0], owner.encode())
++
++
++def prune(registry, token, generation, *, failed=False):
++    with registry.transaction() as db:
++        owner = access.digest(token)
++        if failed:
++            db.execute("DELETE FROM overlay_blocks WHERE owner=? AND generation=?", (owner, generation))
++        else:
++            db.execute("DELETE FROM overlay_blocks WHERE owner=? AND generation!=?", (owner, generation))
++
++
++async def begin(registry, token, reader, writer):
++    fingerprint = await reader.readexactly(32)
++    manifest = await asyncio.to_thread(load, registry, token)
++    if manifest is None:
++        await asyncio.to_thread(prune, registry, token, b"")
++        writer.write(b"N")
++        await writer.drain()
++        return fingerprint
++    if len(manifest) != 72 or manifest[:32] != fingerprint:
++        raise Problem("Profile image or APK changed. Your saved disk was kept.")
++    generation = manifest[32:64]
++    count = int.from_bytes(manifest[64:], "big")
++    if not 1 <= count <= MAX // CHUNK:
++        raise Problem("Invalid disk manifest.")
++    await asyncio.to_thread(prune, registry, token, generation)
++    writer.write(b"R")
++    for index in range(count):
++        data = await asyncio.to_thread(block, registry, token, generation, index)
++        writer.write(len(data).to_bytes(4, "big") + data)
++        await writer.drain()
++    writer.write(bytes(4))
++    await writer.drain()
++    return fingerprint
++
++
++async def finish(registry, token, fingerprint, reader, writer):
++    # Keep a working margin for SQLite journals, cleanup and other services.
++    if shutil.disk_usage(Path(registry.database).parent).free < MAX * 3:
++        raise Problem("Insufficient station storage.")
++    generation = os.urandom(32)
++    writer.write(b"S")
++    await writer.drain()
++    count = 0
+     try:
+-        await android.shell("bmgr enable true")
+-        if raw is not None:
+-            # Fresh package metadata must come from this clean installation.
+-            await backup("@pm@")
+-        await android.shell("input keyevent KEYCODE_HOME")
+-        # Also creates a correctly labelled local archive on the restore guest.
+-        await backup(PKG)
+-        return await archive(raw)
+-    finally:
+-        await android.shell("bmgr enable false")
+-
+-
+-async def archive(raw):
+-    # Fail closed on images without access to the LocalTransport test archive.
+-    size = await android.shell("stat -c %s " + ARCHIVE)
+-    if not size.isdecimal() or not 0 < int(size) <= LIMIT:
+-        raise Problem("Guest cannot access its Android test backup. No profile changed.")
+-    if raw is None:
+-        data = await android._adb("exec:cat " + ARCHIVE, 60, limit=LIMIT)
+-        if len(data) != int(size):
+-            raise Problem("Incomplete Android backup.")
+-    else:
+-        data = raw
+-        await android._adb(f"exec:head -c {len(data)} > {ARCHIVE}", 60, payload=data)
+-    digest = await android.shell("sha256sum " + ARCHIVE, 30)
+-    if not digest.startswith(hashlib.sha256(data).hexdigest() + " "):
+-        raise Problem("Android backup integrity check failed.")
+-    if raw is None:
+-        return data
+-    result = await android.shell("bmgr restore 1 " + PKG, 90)
+-    if PKG not in result or not re.search(r"restoreFinished:\s*0\b", result):
+-        raise Problem("Android did not confirm restore. Saved profile unchanged.")
+-
+-
+-async def restore(registry, token):
+-    await check_transport()
+-    raw = await asyncio.to_thread(load, registry, token)
+-    if raw is not None:
+-        await transfer(raw)
+-    # Check again after a potentially slow restore and before opening the display.
+-    status(registry, token)
+-
+-
+-async def capture(registry, token):
+-    status(registry, token)
+-    raw = await transfer()
+-    await asyncio.to_thread(save, registry, token, raw)
++        while True:
++            size = int.from_bytes(await reader.readexactly(4), "big")
++            if not size:
++                break
++            if size > CHUNK or count >= MAX // CHUNK:
++                raise Problem("Disk exceeds profile quota.")
++            data = await reader.readexactly(size)
++            await asyncio.to_thread(block, registry, token, generation, count, data)
++            count += 1
++        if not count:
++            raise Problem("Empty disk archive.")
++        # One small atomic manifest update makes the new generation visible.
++        save(registry, token, fingerprint + generation + count.to_bytes(8, "big"))
++    except BaseException:
++        await asyncio.to_thread(prune, registry, token, generation, failed=True)
++        raise
++    await asyncio.to_thread(prune, registry, token, generation)
+diff --git a/station.py b/station.py
+index 03964fbddb145276f8cc439e0021a7c9b999d045..f35f73fb7ce72c802921adb3c576a97e7f10b356 100644
+--- a/station.py
++++ b/station.py
+@@ -270,7 +270,7 @@ bridge = None
+ voice = None
+ PROFILE_TOKEN = web.ResponseKey("profile_token", str) if hasattr(web, "ResponseKey") else "profile_token"
+ SAVE_REQUESTED = web.ResponseKey("save_requested", bool) if hasattr(web, "ResponseKey") else "save_requested"
+-SAVE_ENABLED = os.getenv("RELAY_PROFILES") == "1"
++SAVE_ENABLED = os.getenv("RELAY_OVERLAYS") == "1"
+ AUTO_AUDIO = os.getenv("RELAY_AUTO_AUDIO") == "1"
+ DISPLAY = os.getenv("RELAY_DISPLAY", "png")
+ # Width, JPEG quality, max active FPS, target image payload bytes/second.
+@@ -656,31 +656,41 @@ async def fresh_session(ws, *, remote=False):
+         audio_phase = "waiting"
+ 
+ 
+-async def offer_temporary_session(ws, token):
+-    await ws.send_json({"profileUnavailable": True,
+-                        "stage": "Saving is unavailable. Continue without a profile?"})
+-    try:
+-        msg = await ws.receive(timeout=60)
+-    except TimeoutError:
+-        raise Problem("Profile choice timed out. Connect without saving.") from None
+-    if msg.type != WSMsgType.TEXT or msg.json() != {"type": "temporary"}:
+-        raise Problem("Profile unavailable. No login was restored or saved.")
+-    # Approval may have expired or been revoked while the prompt was open.
+-    profiles.status(ACCESS, token)
+-
+-
+ async def _fresh_session(ws, *, remote):
+-    await ws.send_json({"stage": "Starting a fresh Android device"})
++    token = ws.get(PROFILE_TOKEN) if remote else None
++    fingerprint = None
++    stage = "Starting your private Android disk. This can take several minutes." if token else "Starting a fresh Android device"
++    await ws.send_json({"stage": stage})
+     try:
+         reader, writer = await a.open_unix_connection(str(GUEST_SOCKET))
+     except OSError as exc:
+         raise Problem("Fresh Android is unavailable. Check the guest manager.") from exc
+ 
+     async def boot():
+-        if await a.wait_for(reader.readline(), 240) != b"READY\n":
++        nonlocal fingerprint
++        if SAVE_ENABLED:
++            writer.write(b"P" if token else b"T")
++            await writer.drain()
++        if token:
++            try:
++                async with a.timeout(210):
++                    fingerprint = await profiles.begin(ACCESS, token, reader, writer)
++            except (a.IncompleteReadError, ConnectionError) as exc:
++                raise Problem("Private disk unavailable. Check the station manager or connect unchecked.") from exc
++        if await a.wait_for(reader.readline(), 410 if token else 240) != b"READY\n":
++            if token:
++                raise Problem("Private Android boot failed. Saved data unchanged. Check the manager log.")
+             raise Problem("Could not start a fresh Android device.")
+         return True
+ 
++    async def keepalive():
++        # Consume websocket heartbeats while the disk archive is in transit.
++        # No more operator control messages are acted on after Disconnect.
++        while True:
++            msg = await ws.receive()
++            if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR, WSMsgType.CLOSING):
++                raise Problem("Browser disconnected during save.")
++
+     async def monitor():
+         await reader.read(1)
+         raise Problem("Android guest manager disconnected.")
+@@ -698,21 +708,13 @@ async def _fresh_session(ws, *, remote):
+             await a.gather(browser, startup, return_exceptions=True)
+         if browser.cancelled() and startup.result():
+             display = screen_loop if remote else signal_loop
+-            token = ws.get(PROFILE_TOKEN) if remote else None
+             if token:
+-                await ws.send_json({"stage": "Checking saved QSO One profile"})
+-                try:
+-                    await race(profiles.restore(ACCESS, token), monitor())
+-                except profiles.TransferUnavailable:
+-                    # Only before restore starts. Never continue from a partial restore.
+-                    logging.warning("Android LocalTransport directory unavailable at preflight")
+-                    await race(offer_temporary_session(ws, token), monitor())
+-                    token = None
+-                    del ws[PROFILE_TOKEN]
++                profiles.status(ACCESS, token)
+             await race(display(ws), monitor())
+             if token and ws.get(SAVE_REQUESTED):
+                 try:
+-                    await race(profiles.capture(ACCESS, token), monitor())
++                    async with a.timeout(360):
++                        await race(profiles.finish(ACCESS, token, fingerprint, reader, writer), keepalive())
+                 except Exception as exc:
+                     logging.warning("Profile save failed (%s)", type(exc).__name__)
+                     raise Problem("Profile save failed. Previous backup unchanged. Check station support.") from None
+diff --git a/test_overlay_guest.py b/test_overlay_guest.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..45984bf1be14037960061e5fa908488c643a0856
+--- /dev/null
++++ b/test_overlay_guest.py
+@@ -0,0 +1,108 @@
++"""Exercise the manager protocol without using a live Android instance."""
++from io import BytesIO
++from pathlib import Path
++import socket
++import subprocess
++import tempfile
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++
++import guest_manager
++import overlay_guest as overlay
++
++
++class Overlay(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name)
++        self.apk = self.root / "app"
++        self.apk.write_bytes(b"synthetic APK")
++        self.server = SimpleNamespace(image="immutable", apk=self.apk,
++                                      standby="public", prepared=True, overlays=True)
++
++    def test_disconnect_always_discards_private_guest(self):
++        client, host = socket.socketpair()
++        with (client, host, patch.object(overlay, "lease", side_effect=EOFError),
++              patch.object(guest_manager, "discard") as discard, self.assertRaises(EOFError)):
++            client.sendall(b"P")
++            guest_manager.Lease(host, None, self.server)
++        self.assertIsNone(self.server.standby)
++        self.assertFalse(self.server.prepared)
++        self.assertEqual(discard.call_count, 2)
++
++    def test_oversize_and_short_streams(self):
++        for data, error in [(bytes.fromhex("ffffffff"), ValueError),
++                            (bytes.fromhex("0000000301"), EOFError)]:
++            client, host = socket.socketpair()
++            with client, host, self.assertRaises(error):
++                client.sendall(data)
++                client.shutdown(socket.SHUT_WR)
++                overlay.receive(host, BytesIO())
++
++    def test_marker_mismatch_blocks_ready(self):
++        def run(*args, **kwargs):
++            if args[0] == "inspect":
++                return "true"
++            if "getprop" in args:
++                return "1"
++            if "cat" in args:
++                return "a"*64 if args[-1].endswith("/generation") else "b"*64
++            return ""
++        client, host = socket.socketpair()
++        with (client, host, patch.object(overlay, "stream"),
++              patch.object(overlay.select, "select", return_value=([], [], []))):
++            client.sendall(b"R")
++            with self.assertRaisesRegex(RuntimeError, "generation"):
++                overlay.lease(host, self.server, lambda *a, **k: "guest", run)
++            host.shutdown(socket.SHUT_WR)
++            self.assertEqual(client.recv(100), overlay.fingerprint("immutable", self.apk))
++
++    def test_sparse_archive_roundtrip(self):
++        src, dst = self.root / "source", self.root / "target"
++        src.mkdir()
++        dst.mkdir()
++        disk = src / "overlay.img"
++        with disk.open("wb") as file:
++            file.write(b"header")
++            file.seek(128 * 1024 * 1024)
++            file.write(b"last")
++        (src / "logs").mkdir()
++        (src / "logs" / "test").write_text("excluded")
++        with patch.object(overlay, "HOME", str(src)):
++            command = overlay.PACK.replace("/relay-home", str(src))
++            packed = subprocess.check_output(["bash", "-c", command])
++        self.assertLess(len(packed), 100000)
++        subprocess.run(["tar", "-xzf", "-", "-C", dst], input=packed, check=True)
++        self.assertFalse((dst / "logs").exists())
++        with (dst / "overlay.img").open("rb") as file:
++            self.assertEqual(file.read(6), b"header")
++            file.seek(128 * 1024 * 1024)
++            self.assertEqual(file.read(), b"last")
++
++    def test_synthetic_guest_saved_only_on_explicit_request(self):
++        for command in [b"", b"S"]:
++            client, host = socket.socketpair()
++            marker = []
++            def run(*args, **kwargs):
++                if args[0] == "inspect":
++                    return "true"
++                if "getprop" in args:
++                    return "1"
++                if "install" in args:
++                    return "Success"
++                if "path" in args:
++                    return "package:test"
++                if args[-1].startswith("echo ") and "shell" in args:
++                    marker.append(args[-1].split()[1])
++                if args[-1] == "/data/local/tmp/relay-generation":
++                    return marker[0]
++                return ""
++            with client, host, patch.object(overlay, "stream") as stream, \
++                    patch.object(overlay.select, "select", return_value=([], [], [])):
++                client.sendall(b"N" + command)
++                client.shutdown(socket.SHUT_WR)
++                overlay.lease(host, self.server, lambda *a, **k: "guest", run)
++                self.assertEqual(overlay.exact(client, 38)[32:], b"READY\n")
++                self.assertEqual(stream.call_count, int(bool(command)))
+diff --git a/test_profiles.py b/test_profiles.py
+index e268b7a47bb5458ac1f8892934c187f5cdd1dbe3..c29d9fb200d270c059d89d64d259c77ece23b266 100644
+--- a/test_profiles.py
++++ b/test_profiles.py
+@@ -54,19 +54,50 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
+             profiles.save(self.store, self.token, b"long")
+         self.assertEqual(profiles.load(self.store, self.token), b"one")
+ 
+-    async def test_transport_refuses_other_provider(self):
+-        with patch.object(android, "shell", return_value="* cloud") as shell:
+-            with self.assertRaises(android.Problem):
+-                await profiles.check_transport()
+-            shell.assert_awaited_once()
+-
+-    async def test_permission_denied_disables_manager(self):
+-        replies = ["* " + profiles.TRANSPORT, "currently disabled", "",
+-                   "Package @pm@ with result: Success", "", ""]
+-        with patch.object(android, "shell", side_effect=replies) as shell:
+-            with self.assertRaisesRegex(android.Problem, "unavailable"):
+-                await profiles.check_transport()
+-            shell.assert_awaited_with("bmgr enable false")
++    def disk(self, *parts):
++        reader = asyncio.StreamReader()
++        for part in parts:
++            reader.feed_data(len(part).to_bytes(4, "big") + part)
++        reader.feed_eof()
++        return reader
++
++    async def test_disk_round_trip(self):
++        writer = MagicMock(spec=asyncio.StreamWriter)
++        await profiles.finish(self.store, self.token, b"x"*32,
++                              self.disk(b"one", b"two", b""), writer)
++        writer.reset_mock()
++        reader = asyncio.StreamReader()
++        reader.feed_data(b"x"*32)
++        await profiles.begin(self.store, self.token, reader, writer)
++        data = b"".join(c.args[0] for c in writer.write.call_args_list)
++        self.assertEqual(data, b"R" + bytes(3) + b"\x03one" + bytes(3) + b"\x03two" + bytes(4))
++        profiles.status(self.store, self.token, delete=True)
++        with self.store.transaction() as db:
++            self.assertEqual(db.execute("SELECT COUNT(*) FROM overlay_blocks").fetchone()[0], 0)
++
++    async def test_interrupted_save(self):
++        writer = MagicMock(spec=asyncio.StreamWriter)
++        await profiles.finish(self.store, self.token, b"x"*32, self.disk(b"old", b""), writer)
++        old = profiles.load(self.store, self.token)
++        with self.assertRaises(asyncio.IncompleteReadError):
++            await profiles.finish(self.store, self.token, b"x"*32, self.disk(b"partial"), writer)
++        self.assertEqual(profiles.load(self.store, self.token), old)
++        reader = asyncio.StreamReader()
++        reader.feed_data(b"y"*32)
++        with self.assertRaises(android.Problem):
++            await profiles.begin(self.store, self.token, reader, writer)
++
++    async def test_disk_tampering(self):
++        writer = MagicMock(spec=asyncio.StreamWriter)
++        await profiles.finish(self.store, self.token, b"x"*32, self.disk(b"one-two-secret", b""), writer)
++        self.assertNotIn(b"one-two-secret", self.db.read_bytes())
++        with self.store.transaction() as db:
++            db.execute("UPDATE overlay_blocks SET data=zeroblob(20)")
++        reader = asyncio.StreamReader()
++        reader.feed_data(b"x"*32)
++        from cryptography.exceptions import InvalidTag
++        with self.assertRaises(InvalidTag):
++            await profiles.begin(self.store, self.token, reader, writer)
+ 
+     async def test_lease_consent(self):
+         for opt_in, disconnect in [(False, True), (True, False), (True, True)]:
+@@ -82,79 +113,16 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
+                 ws[station.PROFILE_TOKEN] = self.token
+             with (patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)),
+                   patch.object(station, "ACCESS", self.store),
++                  patch.object(station, "SAVE_ENABLED", True),
+                   patch.object(station, "screen_loop"),
+-                  patch.object(profiles, "restore") as restore,
+-                  patch.object(profiles, "capture") as capture):
++                  patch.object(profiles, "begin") as restore,
++                  patch.object(profiles, "finish") as capture):
+                 await station.fresh_session(ws, remote=True)
++                writer.write.assert_called_once_with(b"P" if opt_in else b"T")
+                 self.assertEqual(restore.await_count, int(opt_in))
+                 self.assertEqual(capture.await_count, int(opt_in and disconnect))
+                 writer.close.assert_called_once()
+ 
+-    async def test_preflight_fallback(self):
+-        for accept in [True, False]:
+-            reader = asyncio.StreamReader()
+-            writer = MagicMock(spec=asyncio.StreamWriter)
+-            class Socket(dict):
+-                send_json = AsyncMock()
+-                async def receive(self, timeout=None):
+-                    if not any(c.args[0].get("profileUnavailable")
+-                               for c in self.send_json.await_args_list):
+-                        await asyncio.Future()
+-                    msg = MagicMock(type=station.WSMsgType.TEXT)
+-                    msg.json.return_value = {"type": "temporary" if accept else "stop"}
+-                    return msg
+-            ws = Socket({station.PROFILE_TOKEN: self.token, station.SAVE_REQUESTED: True})
+-            reader.feed_data(b"READY\n")
+-            with (patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)) as lease,
+-                  patch.object(station, "ACCESS", self.store),
+-                  patch.object(station, "screen_loop") as display,
+-                  patch.object(profiles, "check_transport", side_effect=profiles.TransferUnavailable),
+-                  patch.object(profiles, "load") as load,
+-                  patch.object(profiles, "capture") as save):
+-                if accept:
+-                    await station.fresh_session(ws, remote=True)
+-                    self.assertNotIn(station.PROFILE_TOKEN, ws)
+-                else:
+-                    with self.assertRaises(android.Problem):
+-                        await station.fresh_session(ws, remote=True)
+-                lease.assert_awaited_once()
+-                self.assertEqual(display.await_count, int(accept))
+-                load.assert_not_called()
+-                save.assert_not_awaited()
+-                writer.close.assert_called_once()
+-
+-    async def test_simulated_two_guest_round_trip(self):
+-        data = b"synthetic backup"
+-        archive = [data]
+-
+-        async def shell(cmd, *args):
+-            if cmd == "bmgr list transports":
+-                return "* " + profiles.TRANSPORT
+-            if cmd == "bmgr enabled":
+-                return "Backup Manager currently disabled"
+-            if cmd.startswith("bmgr backupnow "):
+-                return "Package " + cmd.split()[-1] + " with result: Success"
+-            if cmd.startswith("test -r "):
+-                return "READY"
+-            if cmd.startswith("stat "):
+-                return str(len(archive[0]))
+-            if cmd.startswith("sha256sum "):
+-                return profiles.hashlib.sha256(archive[0]).hexdigest() + "  archive"
+-            if cmd.startswith("bmgr restore"):
+-                return android.PKG + "\nrestoreFinished: 0"
+-            return ""
+-
+-        async def adb(service, timeout, *, payload=None, limit=None):
+-            if payload is not None:
+-                archive[0] = payload
+-            return archive[0]
+-
+-        with patch.object(android, "shell", shell), patch.object(android, "_adb", adb):
+-            await profiles.capture(self.store, self.token)
+-            archive[0] = b"empty"
+-            await profiles.restore(self.store, self.token)
+-            self.assertEqual(archive[0], data)
+-
+ 
+ from aiohttp.test_utils import AioHTTPTestCase
+ from aiohttp import WSServerHandshakeError
+diff --git a/web/access.js b/web/access.js
+index 3037ecf782cfa0b20dfa76de3ffd83cef7c386ed..2fce3e63e6dd0c3ec050bce44858bb5f9f9b26b1 100644
+--- a/web/access.js
++++ b/web/access.js
+@@ -5,16 +5,6 @@ window.stationAccess = function (connect) {
+   const main = get("connect"), forget = get("forget-browser");
+   const input = get("callsign"), intro = get("intro"), panel = get("contacts");
+   let status, timer, code, working = false;
+-  let unavailable = false;
+-  window.profileUnavailable = () => {
+-    unavailable = true;
+-    const box = get("save-login");
+-    if (box) {
+-      box.checked = false;
+-      box.disabled = true;
+-    }
+-  };
+-
+   function add(tag, text, parent = panel) {
+     const node = document.createElement(tag);
+     node.textContent = text;
+@@ -80,8 +70,7 @@ window.stationAccess = function (connect) {
+       get("profiles").hidden = !data.profiles;
+       if (!data.profiles || previous !== "approved") box.checked = false;
+       get("delete-profile").hidden = !data.saved;
+-      get("profile-state").textContent = unavailable ?
+-        "Saving unavailable. Reload to retry. Existing backups are unchanged." : data.saved ? "Saved profile available on this browser" : "";
++      get("profile-state").textContent = data.saved ? "Saved profile available on this browser" : "";
+     }
+     status = data.status;
+     const pending = status === "pending", fresh = status === "new";
+@@ -147,7 +136,7 @@ window.stationAccess = function (connect) {
+         intro.textContent = "Allow cookies for this station and try again.";
+       if (action === "connect" && status === "approved") {
+         const box = get("save-login");
+-        const useProfile = !!(data.profiles && !unavailable && box?.checked);
++        const useProfile = !!(data.profiles && box?.checked);
+         if (box) box.checked = false;
+         connect(mic, useProfile);
+         mic = null;
+diff --git a/web/app.js b/web/app.js
+index 91c85f573fd22eb96d49c8d3c344978d6ce4e2e1..7cfd499d7eb97d97cbddc2feee58cbe358d885d0 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -326,16 +326,6 @@ function startSignal(s) {
+           return;
+         }
+         const m = JSON.parse(e.data);
+-        if (m.profileUnavailable && s.useProfile) {
+-          window.profileUnavailable?.();
+-          if (!window.confirm("This station cannot transfer Android backups. Continue with a fresh QSO One session? Nothing will be restored or saved.")) {
+-            return stop(s, "Connection cancelled. Saved profiles are unchanged.");
+-          }
+-          s.useProfile = false;
+-          progress(s, "Opening QSO One without saving…", 65);
+-          send(s, {type: "temporary"});
+-          return;
+-        }
+         if (m.display === "png" && tunnel) {
+           s.frames = true;
+           if (m.voice) window.startVoice(s, m.voice);
+@@ -382,7 +372,7 @@ function connect(mic, useProfile = false) {
+   s.timeout = setTimeout(
+     () =>
+       stop(s, "Timed out waiting for Android video. Check Cuttlefish and ADB."),
+-    tunnel ? 455000 : 335000,
++    s.useProfile ? 780000 : tunnel ? 455000 : 335000,
+   );
+   try {
+     startSignal(s);
+@@ -406,8 +396,8 @@ $("#end").onclick = () => {
+   $("#live").hidden = true;
+   $("#loading").hidden = false;
+   $("#idle").hidden = true;
+-  progress(s, "Saving your profile… Keep this tab open.", 95);
+-  s.timeout = setTimeout(() => stop(s, "Save confirmation timed out."), 225000);
++  progress(s, "Saving Android disk… Keep this tab open.", 95);
++  s.timeout = setTimeout(() => stop(s, "Save confirmation timed out."), 390000);
+   send(s, {type: "stop", save: true});
+ };
+ $("#back").onclick = () => send(current, { type: "back" });
+diff --git a/web/index.html b/web/index.html
+index 8e1a03cc087f7050a1f4aec01d1ad325f3692a44..54a8e95c1139f88a5aeff42e537fe60beea417f4 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -137,14 +137,15 @@
+         </label>
+         <div id="profiles" hidden>
+           <label><input id="save-login" type="checkbox" autocomplete="off"> Save login info</label>
++          <p>Stores this emulator’s changes, including other app data. Starts more slowly.</p>
+           <span id="profile-state" role="status"></span>
+           <details>
+             <summary>How is my login protected?</summary>
+             <p>Check this each time to restore your saved QSO One profile and update it
+               when you press Disconnect. Leave it unchecked for a fresh session.
+               Closing the tab skips saving. Android may still ask you to sign in.</p>
+-            <p>The station encrypts one app backup, which can include logins, settings
+-              and radio accounts. Your approved browser cookie unlocks it. Anyone
++            <p>The station encrypts your Android disk changes, including accounts,
++              messages, settings and other activity inside this guest. Your approved browser cookie unlocks it. Anyone
+               with that cookie or access to this browser could use it. The station
+               can access your data during use. Use a private device and trusted VPN.</p>
+             <p>Delete the backup below or forget this browser. Losing your cookie
+diff --git a/web/sw.js b/web/sw.js
+index 3fff1132cfd2250276375006c05043cf49c5b631..a4e0879d7897f1c9a7d5c1a6ed20bfb9dafba12e 100644
+--- a/web/sw.js
++++ b/web/sw.js
+@@ -12,7 +12,7 @@ const shell = [
+     "/192.png",
+     "/512.png",
+   ],
+-  version = "relay-static-12";
++  version = "relay-static-13";
+ self.oninstall = (e) =>
+   e.waitUntil(caches.open(version).then((cache) => cache.addAll(shell)));
+ self.onactivate = (e) =>

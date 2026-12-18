@@ -54,19 +54,50 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
             profiles.save(self.store, self.token, b"long")
         self.assertEqual(profiles.load(self.store, self.token), b"one")
 
-    async def test_transport_refuses_other_provider(self):
-        with patch.object(android, "shell", return_value="* cloud") as shell:
-            with self.assertRaises(android.Problem):
-                await profiles.check_transport()
-            shell.assert_awaited_once()
+    def disk(self, *parts):
+        reader = asyncio.StreamReader()
+        for part in parts:
+            reader.feed_data(len(part).to_bytes(4, "big") + part)
+        reader.feed_eof()
+        return reader
 
-    async def test_permission_denied_disables_manager(self):
-        replies = ["* " + profiles.TRANSPORT, "currently disabled", "",
-                   "Package @pm@ with result: Success", "", ""]
-        with patch.object(android, "shell", side_effect=replies) as shell:
-            with self.assertRaisesRegex(android.Problem, "unavailable"):
-                await profiles.check_transport()
-            shell.assert_awaited_with("bmgr enable false")
+    async def test_disk_round_trip(self):
+        writer = MagicMock(spec=asyncio.StreamWriter)
+        await profiles.finish(self.store, self.token, b"x"*32,
+                              self.disk(b"one", b"two", b""), writer)
+        writer.reset_mock()
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"x"*32)
+        await profiles.begin(self.store, self.token, reader, writer)
+        data = b"".join(c.args[0] for c in writer.write.call_args_list)
+        self.assertEqual(data, b"R" + bytes(3) + b"\x03one" + bytes(3) + b"\x03two" + bytes(4))
+        profiles.status(self.store, self.token, delete=True)
+        with self.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM overlay_blocks").fetchone()[0], 0)
+
+    async def test_interrupted_save(self):
+        writer = MagicMock(spec=asyncio.StreamWriter)
+        await profiles.finish(self.store, self.token, b"x"*32, self.disk(b"old", b""), writer)
+        old = profiles.load(self.store, self.token)
+        with self.assertRaises(asyncio.IncompleteReadError):
+            await profiles.finish(self.store, self.token, b"x"*32, self.disk(b"partial"), writer)
+        self.assertEqual(profiles.load(self.store, self.token), old)
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"y"*32)
+        with self.assertRaises(android.Problem):
+            await profiles.begin(self.store, self.token, reader, writer)
+
+    async def test_disk_tampering(self):
+        writer = MagicMock(spec=asyncio.StreamWriter)
+        await profiles.finish(self.store, self.token, b"x"*32, self.disk(b"one-two-secret", b""), writer)
+        self.assertNotIn(b"one-two-secret", self.db.read_bytes())
+        with self.store.transaction() as db:
+            db.execute("UPDATE overlay_blocks SET data=zeroblob(20)")
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"x"*32)
+        from cryptography.exceptions import InvalidTag
+        with self.assertRaises(InvalidTag):
+            await profiles.begin(self.store, self.token, reader, writer)
 
     async def test_lease_consent(self):
         for opt_in, disconnect in [(False, True), (True, False), (True, True)]:
@@ -82,78 +113,15 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
                 ws[station.PROFILE_TOKEN] = self.token
             with (patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)),
                   patch.object(station, "ACCESS", self.store),
+                  patch.object(station, "SAVE_ENABLED", True),
                   patch.object(station, "screen_loop"),
-                  patch.object(profiles, "restore") as restore,
-                  patch.object(profiles, "capture") as capture):
+                  patch.object(profiles, "begin") as restore,
+                  patch.object(profiles, "finish") as capture):
                 await station.fresh_session(ws, remote=True)
+                writer.write.assert_called_once_with(b"P" if opt_in else b"T")
                 self.assertEqual(restore.await_count, int(opt_in))
                 self.assertEqual(capture.await_count, int(opt_in and disconnect))
                 writer.close.assert_called_once()
-
-    async def test_preflight_fallback(self):
-        for accept in [True, False]:
-            reader = asyncio.StreamReader()
-            writer = MagicMock(spec=asyncio.StreamWriter)
-            class Socket(dict):
-                send_json = AsyncMock()
-                async def receive(self, timeout=None):
-                    if not any(c.args[0].get("profileUnavailable")
-                               for c in self.send_json.await_args_list):
-                        await asyncio.Future()
-                    msg = MagicMock(type=station.WSMsgType.TEXT)
-                    msg.json.return_value = {"type": "temporary" if accept else "stop"}
-                    return msg
-            ws = Socket({station.PROFILE_TOKEN: self.token, station.SAVE_REQUESTED: True})
-            reader.feed_data(b"READY\n")
-            with (patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)) as lease,
-                  patch.object(station, "ACCESS", self.store),
-                  patch.object(station, "screen_loop") as display,
-                  patch.object(profiles, "check_transport", side_effect=profiles.TransferUnavailable),
-                  patch.object(profiles, "load") as load,
-                  patch.object(profiles, "capture") as save):
-                if accept:
-                    await station.fresh_session(ws, remote=True)
-                    self.assertNotIn(station.PROFILE_TOKEN, ws)
-                else:
-                    with self.assertRaises(android.Problem):
-                        await station.fresh_session(ws, remote=True)
-                lease.assert_awaited_once()
-                self.assertEqual(display.await_count, int(accept))
-                load.assert_not_called()
-                save.assert_not_awaited()
-                writer.close.assert_called_once()
-
-    async def test_simulated_two_guest_round_trip(self):
-        data = b"synthetic backup"
-        archive = [data]
-
-        async def shell(cmd, *args):
-            if cmd == "bmgr list transports":
-                return "* " + profiles.TRANSPORT
-            if cmd == "bmgr enabled":
-                return "Backup Manager currently disabled"
-            if cmd.startswith("bmgr backupnow "):
-                return "Package " + cmd.split()[-1] + " with result: Success"
-            if cmd.startswith("test -r "):
-                return "READY"
-            if cmd.startswith("stat "):
-                return str(len(archive[0]))
-            if cmd.startswith("sha256sum "):
-                return profiles.hashlib.sha256(archive[0]).hexdigest() + "  archive"
-            if cmd.startswith("bmgr restore"):
-                return android.PKG + "\nrestoreFinished: 0"
-            return ""
-
-        async def adb(service, timeout, *, payload=None, limit=None):
-            if payload is not None:
-                archive[0] = payload
-            return archive[0]
-
-        with patch.object(android, "shell", shell), patch.object(android, "_adb", adb):
-            await profiles.capture(self.store, self.token)
-            archive[0] = b"empty"
-            await profiles.restore(self.store, self.token)
-            self.assertEqual(archive[0], data)
 
 
 from aiohttp.test_utils import AioHTTPTestCase
