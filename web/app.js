@@ -53,9 +53,20 @@ function mute(s) {
   $("#talk").setAttribute("aria-pressed", "false");
   $("#talk span").textContent = "Mic off";
 }
-function stop(s, msg = "") {
+function resumeStore(value) {
+  try {
+    if (value === null) sessionStorage.removeItem("webdv.resume");
+    else if (value) sessionStorage.setItem("webdv.resume", value);
+    return sessionStorage.getItem("webdv.resume");
+  } catch { return null; }
+}
+
+function stop(s, msg = "", detach = false) {
   if (!s || !valid(s)) return;
   current = null;
+  clearTimeout(s.retryTimer);
+  clearTimeout(s.watch);
+  if (!detach && s.resume) resumeStore(null);
   clearTimeout(s.typingTimer);
   s.typing = "";
   softKeys.value = "";
@@ -72,7 +83,7 @@ function stop(s, msg = "") {
   releaseKeys(s);
   mute(s);
   s.voice?.close();
-  send(s, { type: "stop" });
+  if (!detach) send(s, { type: "stop" });
   s.pc?.close();
   s.ws?.close();
   video.srcObject = null;
@@ -88,7 +99,7 @@ function stop(s, msg = "") {
     ? "Connection interrupted."
     : "Station disconnected.";
   $("#error").textContent = msg;
-  if (tunnel) window.refreshAccess?.();
+  if (tunnel && !detach) window.refreshAccess?.();
 }
 function soundState() {
   const off = audio.paused || audio.muted;
@@ -110,6 +121,9 @@ $("#sound").onclick = async () => {
 audio.onplay = audio.onpause = soundState;
 $("#volume").oninput = () => (audio.volume = Number($("#volume").value));
 $("#volume").oninput();
+function requestFrame(s) {
+  if (!s.resume || !document.hidden) send(s, { type: "frame" });
+}
 async function drawScreen(s, blob) {
   const bitmap = await createImageBitmap(blob);
   try {
@@ -130,9 +144,10 @@ async function drawScreen(s, blob) {
       keyboardButton.hidden = false;
       frames.focus?.({preventScroll: true});
       s.voice?.activate();
+      if (s.rejoined && s.voice) notice("Session restored. Enable audio and mic when ready.");
       if (s.noBridge) notice("Station audio bridge offline. Ask the owner to start it and reconnect.");
     }
-    send(s, { type: "frame" });
+    requestFrame(s);
   } finally {
     bitmap.close();
   }
@@ -308,6 +323,39 @@ softKeys.onblur = () => {
   flushTyping(current);
 };
 
+// Keep only the live reservation in this tab. Never replay OTP, input or mic.
+function recover(key, until = Date.now() + 150000, delay = 0) {
+  if (current || !key) return;
+  const s = current = { resume: key, until, delay, keys: new Set(), progress: 0 };
+  $("#idle").hidden = true;
+  $("#loading").hidden = false;
+  document.body.classList.add("waiting");
+  progress(s, "Reconnecting to your Android session…", 30);
+  const left = until - Date.now();
+  if (left <= 0) return stop(s, "Reconnect timed out. Request a new session.");
+  s.timeout = setTimeout(() => stop(s, "Reconnect timed out. Request a new session."), left);
+  s.retryTimer = setTimeout(() => {
+    if (!valid(s)) return;
+    try {
+      startSignal(s, null);
+      s.watch = setTimeout(() => interrupted(s), 15000);
+    } catch { interrupted(s); }
+  }, delay);
+}
+
+function interrupted(s) {
+  if (!valid(s)) return;
+  if (!s.resume) return stop(s, "Connection lost. Check the station and try again.");
+  stop(s, "", true);
+  recover(s.resume, s.until, Math.min(5000, (s.delay || 500) * 2));
+}
+
+function watchdog(s) {
+  clearTimeout(s.watch);
+  if (!document.hidden)
+    s.watch = setTimeout(() => interrupted(s), 30000);
+}
+
 function onboardingQuery() {
   const panel = $("#setup-options");
   if (!panel || panel.hidden) return "";
@@ -322,23 +370,29 @@ function onboardingQuery() {
 }
 
 function startSignal(s, code) {
+  let path = "/resume-session";
+  if (!s.resume) {
+    const query = onboardingQuery();
+    path = (code ? "/otp-session" : s.useProfile ? "/profile-session" : "/session") + query;
+    if (!s.useProfile && s.canResume)
+      path += (query ? "&" : "?") + "resume=1";
+  }
   const ws = (s.ws = new WebSocket(
-    (location.protocol === "https:" ? "wss://" : "ws://") +
-      location.host +
-      (code ? "/otp-session" : s.useProfile ? "/profile-session" : "/session") + onboardingQuery(),
+    (location.protocol === "https:" ? "wss://" : "ws://") + location.host + path,
   ));
-  if (code) ws.onopen = () => {
+  if (s.resume) ws.onopen = () => { if (valid(s)) ws.send(s.resume); };
+  else if (code) ws.onopen = () => {
     ws.onopen = null;
     if (valid(s)) ws.send(code);
     code = null;
   };
-  ws.onclose = () =>
-    stop(s, "Connection lost. Check the station and try again.");
+  ws.onclose = () => interrupted(s);
   let queue = Promise.resolve();
   ws.onmessage = (e) => {
     queue = queue
       .then(async () => {
         if (!valid(s)) return;
+        if (s.frames && s.resume) watchdog(s);
         if (s.saving && typeof e.data !== "string") return;
         if (s.frames && typeof e.data !== "string") {
           await drawScreen(s, e.data);
@@ -347,15 +401,24 @@ function startSignal(s, code) {
         const m = JSON.parse(e.data);
         if (m.display === "png" && tunnel) {
           s.frames = true;
+          if (m.resume) {
+            s.rejoined = !!s.resume;
+            s.resume = m.resume;
+            clearTimeout(s.timeout);
+            resumeStore(m.resume);
+            s.until = s.delay = undefined;
+            watchdog(s);
+            if (document.hidden) send(s, {type: "visibility", hidden: true});
+          }
           if (m.voice) window.startVoice(s, m.voice);
           else {
             s.noBridge = true;
             s.joinMic?.cancel();
             s.joinMic = null;
           }
-          send(s, { type: "frame" });
+          requestFrame(s);
         }
-        if (m.unchanged && s.frames && !s.saving) send(s, { type: "frame" });
+        if (m.unchanged && s.frames && !s.saving) requestFrame(s);
         if (m.keyboardOK === false) notice("Android could not enter that key or text.");
         if (m.pointerOK === false) notice("Tap failed. Try again.");
         if (m.saved === true) {
@@ -382,6 +445,7 @@ function startSignal(s, code) {
 function connect(mic, useProfile = false, code = null) {
   if (current) return mic?.cancel?.();
   const s = (current = { useProfile: useProfile === true, progress: 0, candidates: [], keys: new Set() });
+  try { s.canResume = tunnel && !!window.sessionStorage; } catch {}
   if (mic?.cancel) s.joinMic = mic;
   $("#error").textContent = "";
   $("#idle").hidden = true;
@@ -628,10 +692,18 @@ window.onblur = () => {
   lift(current);
   releaseKeys(current);
 };
-window.onpagehide = () => stop(current);
+window.onpagehide = () => stop(current, "", !!current?.resume);
+window.addEventListener("offline", () => {
+  if (current?.resume && current.frames) interrupted(current);
+});
 document.onvisibilitychange = async () => {
   const s = current;
   if (!s) return;
+  if (s.resume && s.frames) {
+    send(s, { type: "visibility", hidden: document.hidden });
+    watchdog(s);
+    if (!document.hidden) send(s, {type: "frame"});
+  }
   if (document.hidden) {
     releaseFrame(s);
     lift(s);
@@ -698,6 +770,7 @@ video.onkeydown = video.onkeyup = (e) => {
 };
 video.onblur = () => releaseKeys(current);
 window.addEventListener("pageshow", (e) => {
+  if (tunnel && e.persisted) recover(resumeStore());
   if (!tunnel && e.persisted && !current) connect();
 });
 if (tunnel) {
@@ -713,6 +786,7 @@ if (tunnel) {
       ? "Test microphone" : "Set up microphone";
   }
   window.stationAccess?.(connect);
+  recover(resumeStore());
   $("#sound").hidden = true;
   $("#volume").hidden = true;
   $("#badge").textContent = "WebDV · Checking station";

@@ -117,3 +117,73 @@ class AccessTests(AioHTTPTestCase):
             result = await self.client.post("/access/request", headers=headers, json={"callsign": call})
             self.assertEqual(result.status, expected)
         self.assertEqual(self.store.command(["pending"]), "No entries")
+
+    async def test_live_reservation(self):
+        token, state = self.store.request("", "CT1ABC")
+        self.store.command(["approve", state["code"]])
+        headers = dict(self.headers, Cookie=access.COOKIE + "=" + token)
+        self.enterContext(patch.object(station, "AUTO_AUDIO", False))
+        self.enterContext(patch.object(station, "GRACE", 2))
+        self.enterContext(patch.object(station.android, "prepare"))
+        start = self.enterContext(patch.object(station, "fresh_session",
+                                               side_effect=mock_display_guest))
+        async def resume(key, h=headers):
+            ws = await self.client.ws_connect("/resume-session", headers=h)
+            await ws.send_str(key)
+            return ws, await ws.receive_json(timeout=2)
+
+        async def wait_for(check):
+            async with asyncio.timeout(2):
+                while not check():
+                    await asyncio.sleep(.01)
+
+        async with asyncio.timeout(8):
+            ws = await self.client.ws_connect("/session?resume=1", headers=headers)
+            await ws.receive_json()
+            key = (await ws.receive_json())["resume"]
+            other, msg = await resume(key)
+            self.assertTrue(msg["retry"])
+            await other.close()
+            await ws.send_json({"type": "visibility", "hidden": True})
+            # Raw network loss without WebSocket CLOSE or an operator stop.
+            ws._response.connection.transport.abort()
+            await ws.close()
+            await wait_for(lambda: station.reserved and station.reserved.waiting)
+            self.assertTrue(station.busy.locked())
+            for wrong, h in [(key, self.headers), ("wrong", headers)]:
+                other, msg = await resume(wrong, h)
+                self.assertIn("error", msg)
+                await other.close()
+            ws, msg = await resume(key)
+            self.assertEqual(msg["display"], "png")
+            await ws.close()
+            await wait_for(lambda: station.reserved and station.reserved.waiting
+                           and not station.reserved.waiting.done())
+            ws, msg = await resume(key)
+            self.assertEqual(msg["display"], "png")
+            await ws.send_json({"type": "stop"})
+            await ws.receive()
+            await wait_for(lambda: not station.busy.locked())
+            self.assertIsNone(station.reserved)
+            start.assert_awaited_once()
+
+    async def test_reservation_expiry_and_revocation(self):
+        token, state = self.store.request("", "CT1ABC")
+        self.store.command(["approve", state["code"]])
+        slot = station.Reservation(token, "origin", None)
+        self.assertTrue(slot.accepts(token, "origin", slot.key))
+        self.assertFalse(slot.accepts(token, "other", slot.key))
+        slot.revision = b"old"
+        self.assertFalse(slot.accepts(token, "origin", slot.key))
+        slot.revision = None
+        self.store.forget(token)
+        self.assertFalse(slot.accepts(token, "origin", slot.key))
+        class Closed(dict):
+            closed = True
+        with patch.object(station, "GRACE", .01), patch.object(station, "attached_screen"):
+            await slot.run(Closed())
+        self.assertIsNone(station.reserved)
+
+
+async def mock_display_guest(ws, remote):
+    await station.screen_loop(ws)

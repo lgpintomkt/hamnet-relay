@@ -543,6 +543,94 @@ async def screen_loop(ws):
         except (Problem, TimeoutError, OSError, a.IncompleteReadError):
             logging.warning("Could not disable guest animations")
     await notify("Loading Android display")
+    slot = ws.get(RESUME)
+    if not slot:
+        return await attached_screen(ws)
+    await slot.run(ws)
+
+
+RESUME = web.ResponseKey("operator_resume", object) if hasattr(web, "ResponseKey") else "operator_resume"
+ENDED = web.ResponseKey("operator_ended", bool) if hasattr(web, "ResponseKey") else "operator_ended"
+GRACE = 120
+reserved = None  # The station lock permits exactly one Android lease.
+
+
+class Reservation:
+    def __init__(self, owner, origin, revision):
+        self.owner = owner
+        self.origin = origin
+        self.revision = revision
+        self.key = secrets.token_urlsafe(32)
+        self.waiting = None
+
+    def accepts(self, token, origin, key):
+        if (origin != self.origin or token != self.owner or not key.isascii()
+                or not secrets.compare_digest(key, self.key)):
+            return False
+        if not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
+            return False
+        if self.revision is not None:
+            return enrollment.current_revision(ACCESS, token) == self.revision
+        return not REQUIRE_OTP
+
+    async def run(self, ws):
+        global reserved
+        reserved = self
+        done = None
+        try:
+            while True:
+                ws[RESUME] = self
+                try:
+                    await attached_screen(ws)
+                except ConnectionError:
+                    pass
+                if ws.get(ENDED):
+                    return
+                # Input and voice have been released. Only the VM stays alive.
+                if done:
+                    done.set()
+                self.waiting = a.get_running_loop().create_future()
+                try:
+                    if not ws.closed:
+                        await ws.close(drain=False)
+                    ws, done = await a.wait_for(self.waiting, GRACE)
+                except TimeoutError:
+                    return
+                finally:
+                    self.waiting = None
+        finally:
+            reserved = None
+            if done:
+                done.set()
+
+
+async def resume_screen(request):
+    origin = request.headers.get("Origin", "")
+    if (not via_tunnel(request) or origin not in tunnel_origins()
+            or origin != "http://" + request.host):
+        raise web.HTTPForbidden()
+    ws = web.WebSocketResponse(heartbeat=50, max_msg_size=131072, compress=False)
+    await ws.prepare(request)
+    try:
+        msg = await ws.receive(timeout=10)
+        slot = reserved
+        if (msg.type != WSMsgType.TEXT or not slot or not slot.accepts(
+                request.cookies.get(access.COOKIE, ""), origin, msg.data)):
+            await ws.send_json({"error": "Session unavailable. Request a new session."})
+        elif not slot.waiting or slot.waiting.done():
+            await ws.send_json({"retry": True})
+        else:
+            done = a.Event()
+            slot.waiting.set_result((ws, done))
+            await done.wait()
+    except (TimeoutError, ConnectionError):
+        pass
+    finally:
+        await ws.close()
+    return ws
+
+
+async def attached_screen(ws):
     global voice, audio_phase, audio_levels
     if AUTO_AUDIO and not bridge_online():
         await notify("Waiting for station audio")
@@ -557,7 +645,10 @@ async def screen_loop(ws):
     task = a.create_task(voice_peer(current)) if current else None
     touch = GuestTouch()
     try:
-        await ws.send_json({"display": "png", "voice": current.key if current else None})
+        info = {"display": "png", "voice": current.key if current else None}
+        if ws.get(RESUME):
+            info["resume"] = ws[RESUME].key
+        await ws.send_json(info)
         await screen_commands(ws, touch)
     finally:
         if task:
@@ -624,11 +715,17 @@ async def screen_commands(ws, touch):
     async def commands():
         nonlocal active_until
         deadline = 0
+        hidden = False
         while True:
             if touch.last and clock.time() >= deadline:
                 await touch.release()
             try:
-                message = await ws.receive(timeout=max(0.01, deadline - clock.time()) if touch.last else 45)
+                # Hidden tabs pause image polling. WebSocket heartbeats still
+                # detect broken links and the held-touch deadline always wins.
+                timeout = None if hidden else 45
+                if touch.last:
+                    timeout = max(0.01, deadline - clock.time())
+                message = await ws.receive(timeout=timeout)
             except TimeoutError:
                 if not touch.last:
                     return
@@ -638,7 +735,13 @@ async def screen_commands(ws, touch):
                 return
             data = message.json()
             kind = data.get("type")
+            if kind == "visibility" and ws.get(RESUME):
+                hidden = data.get("hidden") is True
+                if hidden:
+                    await touch.release()
+                continue
             if kind == "stop":
+                ws[ENDED] = True
                 if data.get("save") is True:
                     ws[SAVE_REQUESTED] = True
                 return
@@ -902,7 +1005,20 @@ async def station(request):
                         ws[LOGIN_TOKEN] = (token, revision)
                     elif request.query.get("login"):
                         raise Problem("Reload WebDV to use authenticator sign-in.")
-                    await fresh_session(ws, remote=True)
+                    if (ACCESS.remember and request.query.get("resume") == "1"
+                            and request.path != "/profile-session"):
+                        ws[RESUME] = Reservation(request.cookies[access.COOKIE], origin,
+                                                 revision if otp_session else None)
+                        # A TCP reset cancels aiohttp's handler. Keep the station
+                        # lock and guest monitor until the reservation ends.
+                        job = a.create_task(fresh_session(ws, remote=True))
+                        try:
+                            await a.shield(job)
+                        except a.CancelledError:
+                            await job
+                            raise
+                    else:
+                        await fresh_session(ws, remote=True)
                 else:
                     await fresh_session(ws)
     except Exception as exc:
@@ -976,6 +1092,7 @@ def build():
     app.router.add_get("/audio-status", audio_status)
     app.router.add_get("/bridge", station_bridge)
     app.router.add_get("/voice", operator_voice)
+    app.router.add_get("/resume-session", resume_screen)
     app.router.add_get("/otp-session", station)
     app.router.add_post("/access/remove-login", browser_access)
     app.router.add_post("/access/delete-profile", browser_access)

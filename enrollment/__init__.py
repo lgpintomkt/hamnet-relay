@@ -167,6 +167,15 @@ def authorize(registry, token, code):
     raise Problem("Code invalid or used. Wait for a new code and retry.")
 
 
+def current_revision(registry, token):
+    """Check a live session without decrypting credentials or reusing an OTP."""
+    with registry.transaction() as db:
+        row = db.execute("SELECT record FROM enrollments WHERE owner=?", (access.digest(token),)).fetchone()
+        if row and row["record"]:
+            return hashlib.sha256(row["record"]).digest()
+    return None
+
+
 def credentials(registry, token, revision):
     owner = access.digest(token)
     with registry.transaction() as db:

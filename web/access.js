@@ -265,7 +265,7 @@ window.stationAccess = function (connect) {
     if (saved && !confirm("Forget this browser and delete its saved QSO One login?")) return;
     if (get("delete-profile")?.hidden === false &&
         !confirm("Forget this browser and delete its saved QSO One backup?")) return;
-    update("forget");
+    return update("forget");
   };
   window.refreshAccess = () => update();
   document.addEventListener("visibilitychange", () => {
