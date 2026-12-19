@@ -76,6 +76,43 @@ Verify the callsign, browser reference and destination email with the operator
 through a separate trusted channel. Use the **operator's callsign** from the
 request, even when the station name has a suffix.
 
+### Local backoffice
+
+With the HAMNET backend running, use a second WSL terminal in this repository.
+The console needs Docker access. Run without sudo if your account has it.
+
+```bash
+sudo python3 -I tools/backoffice.py
+```
+
+Open the **complete private link** printed in the terminal on the station
+computer. The console listens on `127.0.0.1:9460` and generates a new access
+key on each launch. Anyone holding the link with local access can manage
+enrollments. Keep the link private. Never forward this port or add it to
+WireProxy. Stop the console with Ctrl+C when finished.
+
+1. Select **Requests** to approve or reject a browser after checking the
+   callsign and request code independently. Approval uses the default duration
+   in station.toml. Use **Refresh** to retrieve new requests.
+2. For an approved browser, paste the 16-character browser reference into
+   search. Check the callsign and email destination, then choose **Generate &
+   download HTML**. Send the downloaded file over ordinary Internet email.
+   Read the full SHA-256 to the operator through a separate trusted channel.
+   **Download again** reuses the same file while the page retains it.
+   **Replace pending file** invalidates any reply to the previous file.
+3. Choose **Awaiting reply**, select the correct browser and upload the
+   encrypted `.webdv` attachment within 24 hours. Obtain the 32-character
+   fingerprint from the operator's offline page through a separate trusted
+   channel. Enter it and select **Verify & import**. The console never fills
+   this value from the attachment.
+4. Ask the operator to refresh the approved browser and use the next
+   authenticator code. Remove unnecessary copies from Downloads and email.
+   **Remove automatic login** deletes the saved login and pending enrollment
+   for that browser. Browser approval and an already running session remain.
+
+The console does not read or send email. It passes the encrypted attachment
+to the existing backend for validation. You can also use the CLI below.
+
 ### Issue the offline file
 
 Start in the repository root in WSL. Replace the example values below.
