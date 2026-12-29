@@ -1,0 +1,7 @@
+services:
+  backend:
+    networks: [default, station]
+networks:
+  station:
+    external: true
+    name: relay-station_default

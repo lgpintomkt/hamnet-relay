@@ -4,6 +4,8 @@
 
 **An installable web client for a remote QSO One station.** Open Relay in a browser to see the Android display, operate QSO One with touch or a keyboard, and send microphone audio to the station.
 
+**Experimental station provider** — [Connect Relay to an existing QSO One Headless server or start a local station](HEADLESS.md).
+
 The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay. This is the first ever **WebDV** system. It was built around **QSO One** today with the architecture to support additional platforms in the future.
 
 ## What is WebDV?

@@ -12,3 +12,4 @@
 !enrollment/*.js
 !enrollment/form.html
 !enrollment/LICENSE.qrcode
+!headless.py

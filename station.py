@@ -15,10 +15,12 @@ from aiohttp import ClientError, ClientSession, TCPConnector, WSMsgType, web
 
 import access
 import profiles
+import headless
 import enrollment
 import android
 from android import Problem
 
+HEADLESS = headless.configured()
 ROOT = Path(__file__).parent / "web"
 DEVICE = os.getenv("CVD_ID", "cvd_1-1-1")
 EXTERNAL = os.getenv("PUBLIC_ORIGIN", "")
@@ -271,7 +273,7 @@ bridge = None
 voice = None
 PROFILE_TOKEN = web.ResponseKey("profile_token", str) if hasattr(web, "ResponseKey") else "profile_token"
 SAVE_REQUESTED = web.ResponseKey("save_requested", bool) if hasattr(web, "ResponseKey") else "save_requested"
-SAVE_ENABLED = os.getenv("RELAY_OVERLAYS") == "1"
+SAVE_ENABLED = HEADLESS is None and os.getenv("RELAY_OVERLAYS") == "1"
 AUTO_AUDIO = os.getenv("RELAY_AUTO_AUDIO") == "1"
 DISPLAY = os.getenv("RELAY_DISPLAY", "png")
 # Width, JPEG quality, max active FPS, target image payload bytes/second.
@@ -296,6 +298,13 @@ def bridge_online():
 async def audio_status(req):
     if via_tunnel(req) or req.host not in ("localhost:9443", "127.0.0.1:9443"):
         raise web.HTTPForbidden()
+    if HEADLESS:
+        snapshot = HEADLESS.snapshot
+        return web.json_response({"automatic": True, "online": HEADLESS.ready,
+                                  "phase": "connected" if HEADLESS.ready else audio_phase,
+                                  "operator": HEADLESS.operator is not None,
+                                  "display": snapshot.get("frames", {}),
+                                  "levels": snapshot.get("levels", {})})
     online = bridge_online()
     return web.json_response({"automatic": AUTO_AUDIO, "online": online,
                               "phase": audio_phase if online else "offline",
@@ -361,6 +370,10 @@ class Voice:
 
 
 async def operator_voice(req):
+    if HEADLESS:
+        if not via_tunnel(req) or req.headers.get("Origin") != "http://" + req.host:
+            raise web.HTTPForbidden()
+        return await HEADLESS.voice(req)
     current = voice
     if (not via_tunnel(req) or req.headers.get("Origin") != "http://" + req.host
             or not current or current.client):
@@ -391,6 +404,8 @@ async def operator_voice(req):
 
 
 async def station_bridge(req):
+    if HEADLESS:
+        raise web.HTTPForbidden()
     global bridge, last_beat, audio_phase, audio_levels
     automatic = req.headers.get("X-Relay-Port") == "9443"
     if (automatic != AUTO_AUDIO or via_tunnel(req) or req.host not in ("localhost:9443", "127.0.0.1:9443")
@@ -823,6 +838,16 @@ async def fresh_session(ws, *, remote=False):
     global audio_phase
     audio_phase = "starting_android" if remote else "local_session"
     try:
+        if HEADLESS:
+            if ws.get(PROFILE_TOKEN):
+                raise Problem("Saved disks are unavailable on this station.")
+            choice = ws.get(ONBOARDING)
+            options = {}
+            if choice in ("licensed", "both", "exclude", "include"):
+                options.update(licensed=True, private=choice != "include")
+            if ws.get(LOGIN_TOKEN):
+                options["login"] = list(enrollment.credentials(ACCESS, *ws[LOGIN_TOKEN]))
+            return await HEADLESS.session(ws, remote, options, race)
         await _fresh_session(ws, remote=remote)
     finally:
         audio_phase = "waiting"
@@ -1053,7 +1078,7 @@ async def station(request):
                         ws[LOGIN_TOKEN] = (token, revision)
                     elif request.query.get("login"):
                         raise Problem("Reload WebDV to use authenticator sign-in.")
-                    if (ACCESS.remember and request.query.get("resume") == "1"
+                    if (not HEADLESS and ACCESS.remember and request.query.get("resume") == "1"
                             and request.path != "/profile-session"):
                         ws[RESUME] = Reservation(request.cookies[access.COOKIE], origin,
                                                  revision if otp_session else None)
