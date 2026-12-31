@@ -50,22 +50,482 @@ The combination of independent Internet access technologies and layered backup p
   <img src="docs/loading.png" width="640" alt="Relay preparing the QSO One screen">
 </p>
 
-## Quick start
+## 🚀 Deploy your own WebDV station on HAMNET
 
-Start QSO One Headless first with prewarming enabled. For the local WSL setup run
-`sudo bash wsl.sh start` in the Relay checkout. See [deployment and access options](HEADLESS.md).
+HAMNET Relay is designed to operate as a remotely accessible digital voice station over HAMNET.
 
-Open [http://localhost:9443](http://localhost:9443). After standby is ready, confirm your licence and diagnostics preference and connect. Use the QSO One screen to sign in and choose your network.
+Station owners can deploy their own WebDV infrastructure, allowing authorized amateur radio operators to access QSO One through a standard web browser or an installable Progressive Web App (PWA).
+
+The station provides the Internet connectivity required by QSO One, while operators can access the station through the HAMNET RF backbone or a HAMNET VPN connection.
+
+### Architecture
+
+HAMNET Relay uses two independently deployed components.
+
+| Component | Responsibility |
+| --- | --- |
+| [HAMNET Relay](https://github.com/lgpintomkt/hamnet-relay) | Web interface, PWA, operator authentication, OTP, access control and administration |
+| [QSO One Headless](https://github.com/lgpintomkt/qso-one-headless) | Android virtualization, station prewarming, QSO One automation, audio and remote display |
+
+```mermaid
+flowchart TD
+    A[Amateur Radio Operator] --> B[HAMNET RF or VPN]
+    B --> C[WebDV Station]
+    C --> D[HAMNET Relay]
+    D --> E[Authentication and OTP]
+    D --> F[QSO One Headless API]
+    F --> G[Disposable Android Guest]
+    G --> H[QSO One]
+    H --> I[Digital Voice Networks]
+```
+
+Each station serves one operator at a time. QSO One Headless prepares a clean Android guest in advance, allowing the next operator to connect without waiting for a complete Android boot.
+
+## 📋 Prerequisites
+
+Before deploying a station, ensure you have the following.
+
+### Station infrastructure
+
+- A dedicated Linux host or compatible WSL2 environment.
+- Hardware virtualization with KVM support.
+- TUN networking support.
+- Docker Engine and Docker Compose v2.
+- Python 3.11 or later.
+- A compatible Android Cuttlefish image.
+- A separately obtained QSO One APK.
+- Reliable Internet connectivity for QSO One.
+
+### HAMNET connectivity
+
+- An assigned HAMNET IPv4 address within `44.128.0.0/10`.
+- A working HAMNET connection through RF or VPN.
+- An optional assigned hostname under `wg.hamnet.cloud`.
+- A configured tunnel or forwarding service capable of reaching the Relay operator listener.
+
+> [!IMPORTANT]
+> HAMNET Relay does not establish or manage your HAMNET connection. WireGuard, WireProxy, RF connectivity, routing and firewall configuration are managed independently by the station owner.
+
+## 1. Deploy QSO One Headless
+
+Start by installing the station backend.
+
+```bash
+git clone https://github.com/lgpintomkt/qso-one-headless.git
+cd qso-one-headless
+```
+
+Follow the [QSO One Headless installation instructions](https://github.com/lgpintomkt/qso-one-headless#readme) to prepare the Android environment.
+
+HAMNET Relay requires **QSO One Headless v0.9.3 or later** with streamed standby support.
+
+Enable automatic station prewarming in the Headless manager and API environments.
+
+```bash
+export HEADLESS_PREWARM=1
+```
+
+The Headless service should remain running independently of HAMNET Relay.
+
+With prewarming enabled, the station will automatically:
+
+- Start a clean Android guest.
+- Launch QSO One.
+- Prepare the application up to the amateur radio licence prompt.
+- Wait for an authorized operator.
+- Hand the prepared guest to HAMNET Relay.
+- Dispose of the guest when the session ends.
+- Prepare a fresh guest for the next operator.
+
+The licence confirmation and diagnostic preferences remain individual operator decisions.
+
+### Connecting Relay to Headless
+
+For a deployment running on the same host, Relay uses the following defaults.
+
+| Setting | Default |
+| --- | --- |
+| Headless API | `http://127.0.0.1:8787` |
+| Authentication token file | `~/.config/qso-one-headless/token` |
+| Display profile | `balanced` |
+
+Ensure the token file contains the same bearer token configured in QSO One Headless and is readable only by the intended station account.
+
+If the station launcher has already created this file, retain it.
+
+For deployments using a separate Headless server, see the [Headless deployment guide](HEADLESS.md).
+
+## 2. Install HAMNET Relay
+
+Open a second terminal and clone the repository.
+
+```bash
+git clone https://github.com/lgpintomkt/hamnet-relay.git
+cd hamnet-relay
+```
+
+Create the station configuration file.
+
+```bash
+cp station.toml.example station.toml
+nano station.toml
+```
+
+Existing installations should retain their current `station.toml` file.
+
+## 3. Configure your station
+
+Edit `station.toml` with your station's public information, contact details and authorization policy.
+
+Example configuration for the CR7CKE-2 station:
+
+```toml
+[station]
+name = "CR7CKE-2"
+operator = "CR7CKE"
+hostname = "cr7cke-2.wg.hamnet.cloud"
+location = "Fátima"
+municipality = "Ourém"
+country = "Portugal"
+
+[contact.hamnet_voip]
+extension = "237370235232"
+voice = true
+text = true
+
+[contact.winlink]
+address = "CR7CKE@winlink.org"
+hf = true
+hamnet = true
+show_instructions = true
+
+[authorization]
+mode = "manual"
+require_callsign = true
+remember_browser = true
+default_duration = "30d"
+request_expiry = "24h"
+max_devices = 3
+
+[notifications]
+enabled = false
+mycall = ""
+route = "cms"
+```
+
+Replace the example values with your own station information.
+
+### Authorization settings
+
+| Setting | Description |
+| --- | --- |
+| `mode` | Defines how operator access is authorized. |
+| `require_callsign` | Requires operators to identify themselves with a callsign. |
+| `remember_browser` | Allows approved browsers to retain authorization. |
+| `default_duration` | Default validity period of an approved browser. |
+| `request_expiry` | Maximum lifetime of a pending access request. |
+| `max_devices` | Maximum number of approved devices per operator. |
+
+Optional contact information and Winlink notifications can also be configured.
+
+See the [Winlink configuration guide](docs/winlink.md) for additional information.
+
+## 4. Configure operator authentication
+
+HAMNET Relay supports browser approval, encrypted credential enrollment and time-based one-time passwords (TOTP).
+
+For a production station requiring OTP authentication, create or edit the Compose environment file.
+
+```bash
+nano .env
+```
+
+Add the following settings.
+
+```dotenv
+RELAY_AUTO_LOGIN=1
+RELAY_REQUIRE_OTP=1
+RELAY_DISPLAY=balanced
+```
+
+### Available authentication options
+
+| Setting | Description |
+| --- | --- |
+| `RELAY_AUTO_LOGIN=1` | Enables automatic QSO One login for enrolled operators. |
+| `RELAY_REQUIRE_OTP=1` | Requires OTP authentication for remote operator sessions. |
+| `RELAY_REQUIRE_OTP=0` | Allows approved operators to use the manual login flow. |
+
+Keep automatic login enabled when requiring OTP.
+
+Operators must complete the enrollment process before they can use an OTP-only station.
+
+> [!NOTE]
+> Browser approval and OTP enrollment are separate processes. Approving a browser does not automatically enroll the operator's QSO One credentials.
+
+## 5. Start the production station
+
+Start HAMNET Relay using your assigned HAMNET IPv4 address and hostname.
+
+```bash
+sudo bash wsl.sh hamnet YOUR_HAMNET_IP YOUR_HOSTNAME
+```
+
+For example, replace the example IP below with the address assigned to your station.
+
+```bash
+sudo bash wsl.sh hamnet 44.128.0.10 cr7cke-2.wg.hamnet.cloud
+```
+
+If your station does not have a hostname, you can use the assigned IP address alone.
+
+```bash
+sudo bash wsl.sh hamnet 44.128.0.10
+```
+
+The launcher builds and starts the Relay containers, loads the station configuration and connects to the private QSO One Headless API.
+
+## 6. Publish the station on HAMNET
+
+The HAMNET deployment exposes a dedicated operator listener on the station host.
+
+| Service | Local endpoint | Exposure |
+| --- | --- | --- |
+| HAMNET operator interface | `127.0.0.1:18080` | Forward through HAMNET |
+| Local trusted interface | `127.0.0.1:9443` | Local only |
+| Local backoffice | `127.0.0.1:9460` | Local only |
+| QSO One Headless API | `127.0.0.1:8787` | Private only |
+
+Configure your existing HAMNET tunnel or forwarding service to route incoming HTTP traffic on the station's assigned HAMNET address to the operator listener.
+
+| Source | Destination |
+| --- | --- |
+| `YOUR_HAMNET_IP:80` | `127.0.0.1:18080` |
+
+### WireProxy example
+
+If you use WireProxy, the following TCP server tunnel can be added to your existing configuration.
+
+```ini
+[TCPServerTunnel]
+ListenPort = 80
+Target = 127.0.0.1:18080
+```
+
+Restart WireProxy using your existing service management procedure.
+
+The station should then be reachable through the assigned HAMNET address or hostname.
+
+```text
+http://YOUR_HOSTNAME/
+```
+
+For example, the original WebDV station is available at:
+
+**http://cr7cke-2.wg.hamnet.cloud/**
+
+> [!WARNING]
+> Only forward the dedicated HAMNET operator listener on port `18080`.
+>
+> Never expose the trusted localhost interface, administration dashboard, Headless API, Android debugging ports, Docker socket or authentication tokens to remote operators.
+>
+> Preserve HTTP Host and Origin headers and WebSocket connections. Protect operator traffic with a trusted encrypted tunnel and comply with the applicable amateur radio regulations.
+
+## 7. Verify station readiness
+
+From the station host, check the Relay health endpoint.
+
+```bash
+curl -s http://localhost:9443/health | python3 -m json.tool
+```
+
+A ready and unoccupied station should report the following state.
+
+```json
+{
+    "http": "ok",
+    "busy": false,
+    "standby": "ready",
+    "ready": true,
+    "approval_required": false
+}
+```
+
+The local trusted interface reports `approval_required` as `false`.
+
+Verify the HAMNET operator listener separately using your configured hostname.
+
+```bash
+curl -s \
+  -H "Host: cr7cke-2.wg.hamnet.cloud" \
+  http://127.0.0.1:18080/health \
+  | python3 -m json.tool
+```
+
+The HAMNET listener should report `approval_required` as `true`.
+
+### Station states
+
+| State | Meaning |
+| --- | --- |
+| Preparing | Headless is preparing a clean Android guest. |
+| Ready | A verified guest is available for an operator. |
+| Occupied | Another operator is using the station. |
+| Offline | Relay cannot establish availability through the Headless API. |
+
+The initial Android preparation may take several minutes, depending on the host hardware.
+
+Once the station is ready, operators can connect using the prewarmed guest.
+
+## 8. Manage operator access
+
+HAMNET Relay includes a local administration dashboard for managing browser approvals and automatic login enrollment.
+
+Start the dashboard from the Relay repository.
+
+```bash
+sudo python3 -I tools/backoffice.py
+```
+
+Open the complete private URL printed in the terminal on the station computer.
+
+The dashboard allows station administrators to:
+
+- Review pending access requests.
+- Approve or reject operator browsers.
+- Review existing authorizations.
+- Generate offline enrollment files.
+- Import encrypted enrollment replies.
+- Manage automatic login enrollment.
+
+The dashboard generates a new private access key each time it starts.
+
+Keep this URL confidential and stop the dashboard with `Ctrl+C` when finished.
+
+### Command-line administration
+
+Station owners can also manage operator access from the terminal.
+
+| Action | Command |
+| --- | --- |
+| List pending requests | `sudo bash wsl.sh pending` |
+| List authorized users | `sudo bash wsl.sh users` |
+| Approve a request | `sudo bash wsl.sh approve CODE` |
+| Approve for 30 days | `sudo bash wsl.sh approve CODE 30d` |
+| Reject a request | `sudo bash wsl.sh reject CODE` |
+| Extend authorization | `sudo bash wsl.sh extend CALLSIGN 30d` |
+| Revoke authorization | `sudo bash wsl.sh revoke CALLSIGN` |
+
+Always verify the operator's identity and request code through an independent trusted communication channel before granting access.
+
+For automatic login and OTP provisioning, follow the [operator enrollment instructions](enrollment/README.md).
+
+## 9. Test the live station
+
+Before opening the station to other operators, perform an end-to-end acceptance test from a separate HAMNET-connected device.
+
+- [ ] The assigned HAMNET hostname resolves correctly.
+- [ ] The WebDV interface is reachable through HAMNET.
+- [ ] An unauthorized browser cannot start a session.
+- [ ] Browser approval works correctly.
+- [ ] OTP enrollment and authentication work correctly.
+- [ ] The station reports readiness before accepting a connection.
+- [ ] QSO One opens successfully using the prepared guest.
+- [ ] Remote display, touch and keyboard input work.
+- [ ] Receive audio is available.
+- [ ] The browser can obtain microphone permission.
+- [ ] Authorized PTT operation works.
+- [ ] A second operator cannot interrupt an active session.
+- [ ] Disconnecting removes the disposable Android guest.
+- [ ] A fresh guest is prepared automatically.
+- [ ] No previous operator credentials or session data are visible.
+
+> [!IMPORTANT]
+> Browser microphone capture requires a secure browser context. Verify microphone availability on the actual operator devices and deployment before advertising transmit capability. A remote HTTP address may allow viewing and listening while preventing microphone access.
+
+## 10. Stop or restart the station
+
+To stop HAMNET Relay, run:
+
+```bash
+sudo bash wsl.sh stop
+```
+
+To start it again in production mode, use the same HAMNET address and hostname.
+
+```bash
+sudo bash wsl.sh hamnet YOUR_HAMNET_IP YOUR_HOSTNAME
+```
+
+QSO One Headless operates independently and must be stopped or restarted separately.
+
+When performing maintenance:
+
+1. Wait for the active operator to disconnect.
+2. Stop HAMNET Relay.
+3. Stop QSO One Headless if required.
+4. Perform the necessary maintenance.
+5. Start QSO One Headless with prewarming enabled.
+6. Start HAMNET Relay in HAMNET mode.
+7. Verify station readiness and remote authentication.
+
+Preserve your `station.toml`, `.env`, Headless authentication token, authorization database and login key volumes when updating the station.
+
+Do not remove persistent Docker volumes during routine upgrades.
+
+## 📱 Using a WebDV station
+
+Operators can access the station using a desktop browser or a compatible mobile device.
+
+1. Connect to HAMNET through an RF access point or VPN.
+2. Open the station's assigned hostname.
+3. Request browser authorization if required.
+4. Complete OTP enrollment if required by the station.
+5. Wait for the station to become available.
+6. Confirm your amateur radio licence and diagnostic preferences.
+7. Authenticate and connect.
+8. Select your preferred network inside QSO One.
 
 | To | In Relay |
 | --- | --- |
-| Navigate | Click, tap or drag on the display. Click the display before typing. |
-| Listen | Choose **Enable audio** if the browser blocks automatic playback. |
-| Share audio | Select **Mic off** and grant permission. Use QSO One's own PTT to talk. |
+| Navigate | Click, tap or drag on the display. |
+| Type | Click the display before using the keyboard. |
+| Listen | Choose **Enable audio** if automatic playback is blocked. |
+| Share audio | Select **Mic off** and grant microphone permission. |
+| Transmit | Hold QSO One's on-screen PTT button. |
 | Stop sharing | Select **Mic on** or hide the tab. |
-| Finish | Sign out in QSO One, then select **Disconnect**. The manager removes the guest. |
+| Finish | Sign out in QSO One and select **Disconnect**. |
 
-Run `sudo bash wsl.sh stop` to stop Relay. Shut down the station separately.
+When the session ends, the station automatically disposes of the Android guest and prepares a fresh environment for the next operator.
+
+## 🧪 Local development and testing
+
+For development, troubleshooting or private station testing, HAMNET Relay can also run without publishing the HAMNET operator interface.
+
+Start QSO One Headless first with prewarming enabled.
+
+From the Relay repository, run:
+
+```bash
+sudo bash wsl.sh start
+```
+
+Open [http://localhost:9443](http://localhost:9443).
+
+After standby is ready, confirm your licence and diagnostic preferences and connect.
+
+Use the QSO One screen to sign in and choose your network.
+
+To stop the local deployment:
+
+```bash
+sudo bash wsl.sh stop
+```
+
+> [!WARNING]
+> The local interface is trusted and does not provide the production HAMNET operator authentication workflow. Keep it restricted to localhost.
+
+See the [Headless deployment guide](HEADLESS.md) for additional configuration options.
 
 ## Handling a WebDV enrollment email
 
