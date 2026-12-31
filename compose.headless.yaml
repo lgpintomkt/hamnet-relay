@@ -1,13 +1,4 @@
+# Linux host loopback only. The gateway serves HTTP over its Unix socket.
 services:
   backend:
-    environment:
-      RELAY_HEADLESS_MODE: "${RELAY_HEADLESS_MODE:?Choose managed or external}"
-      HAMNET_ORIGIN: "${HAMNET_ORIGIN:-}"
-      HAMNET_HOST: "${HAMNET_HOST:-}"
-      HEADLESS_URL: "${HEADLESS_URL:?Set HEADLESS_URL}"
-      HEADLESS_TOKEN: "${HEADLESS_TOKEN:?Set HEADLESS_TOKEN}"
-    volumes: !override
-      - socket:/run/relay
-  browser:
-    ports:
-      - "127.0.0.1:9444:8081"
+    network_mode: host

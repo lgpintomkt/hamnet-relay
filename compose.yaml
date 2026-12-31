@@ -2,11 +2,12 @@ name: relay-pwa
 services:
   backend:
     build: .
-    # Publish only the configured WebRTC media range via a station override.
     environment:
-      RELAY_DISPLAY: "${RELAY_DISPLAY:-png}"
-      RELAY_FAST_UI: "${RELAY_FAST_UI:-0}"
-      CVD_ID: "${CVD_ID:-cvd_1-1-1}"
+      HEADLESS_TOKEN: "${HEADLESS_TOKEN:-}"
+      HEADLESS_URL: "${HEADLESS_URL:-http://127.0.0.1:8787}"
+      HAMNET_ORIGIN: "${HAMNET_ORIGIN:-}"
+      HAMNET_HOST: "${HAMNET_HOST:-}"
+      RELAY_DISPLAY: "${RELAY_DISPLAY:-balanced}"
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
     init: true
     security_opt: ["no-new-privileges:true"]
@@ -14,7 +15,6 @@ services:
     read_only: true
     volumes:
       - socket:/run/relay
-      - /run/hamnet-relay:/run/hamnet-relay:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/relay/owned/app.sock')"]
       interval: 5s
@@ -29,6 +29,7 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:9443:8080"
+      - "127.0.0.1:9444:8081"
     read_only: true
     tmpfs:
       - /tmp

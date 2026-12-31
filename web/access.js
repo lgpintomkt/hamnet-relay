@@ -212,8 +212,13 @@ window.stationAccess = function (connect) {
       if (!response.ok) throw Error();
       const data = await response.json();
       if (!data.enabled) {
-        main.onclick = connect;
-        intro.textContent = "The station owner must approve each session.";
+        get("setup-options").hidden = false;
+        get("join-mic").hidden = !window.canShareMic?.();
+        syncSetup();
+        main.firstChild.textContent = "Connect ";
+        main.onclick = () => connect(licensed.checked && get("share-mic").checked &&
+          window.canShareMic?.() ? window.prepareMic() : null);
+        intro.textContent = "QSO One is ready. Confirm your licence to connect.";
         return;
       }
       render(data);

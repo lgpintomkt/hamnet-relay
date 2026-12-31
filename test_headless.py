@@ -22,7 +22,8 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(headless.configured().base, "https://station/v1")
             os.environ["RELAY_HEADLESS_MODE"] = "managed"
             os.environ["HEADLESS_URL"] = "http://relay-station-backend-1:8787"
-            self.assertEqual(headless.configured().base, "http://relay-station-backend-1:8787/v1")
+            with self.assertRaises(ValueError):
+                headless.configured()
 
     async def test_remote(self):
         commands = []
@@ -31,6 +32,9 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
 
         async def handler(req):
             self.assertEqual(req.headers["Authorization"], "Bearer " + token)
+            if req.path == "/v1/station":
+                return web.json_response(dict(api_version="v1", streamed_standby=True,
+                    standby={"state": "ready"}, busy=False, manager_socket=True, bridge_online=True))
             if req.method == "POST":
                 commands.append(await req.json())
                 return web.json_response({"id": "test", "lease_seconds": 60}, status=202)
@@ -63,7 +67,7 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
             self.enterContext(patch.object(station, "busy", asyncio.Lock()))
             async with TestClient(TestServer(station.build())) as client:
                 headers = {"Host": "44.148.209.191", "X-Relay-Port": "8081"}
-                ws = await client.ws_connect("/session", headers=headers, origin=origin)
+                ws = await client.ws_connect("/session?setup=exclude", headers=headers, origin=origin)
                 self.assertEqual((await ws.receive_json(timeout=2))["stage"], "Connected")
                 info = await ws.receive_json(timeout=2)
                 self.assertEqual(info["display"], "png")
@@ -78,7 +82,8 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                 await audio.close()
                 await ws.send_json({"type": "stop"})
                 await ws.receive(timeout=2)
-                self.assertEqual(commands, [{"display": "balanced", "audio": "relay"},
+                self.assertEqual(commands, [{"display": "balanced", "audio": "relay",
+                                             "require_standby": True, "licensed": True, "private": True},
                                             {"type": "frame"}, "released"])
 
     def test_external_launcher(self):
@@ -94,4 +99,4 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
             result = subprocess.run(["bash", "start.sh"], env=env, check=True,
                                     capture_output=True, text=True)
             self.assertEqual(result.stdout.strip(),
-                             "compose -f compose.yaml -f compose.headless.yaml up -d --build --wait")
+                             "compose -f compose.yaml up -d --build --wait")

@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
 import access
-from android import Problem
+from headless import Problem
 
 ROOT = Path(__file__).parent
 KEY = Path("/app/vault/master")

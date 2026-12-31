@@ -1,10 +1,14 @@
-"""HAMNET Relay client for both managed and external QSO One Headless."""
+"""HAMNET Relay client for QSO One Headless."""
 import asyncio
 import os
 import secrets
 from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+
+
+class Problem(Exception):
+    """An operator-safe station error."""
 
 
 class Gateway:
@@ -53,13 +57,34 @@ class Gateway:
             else:
                 return
 
-    async def session(self, browser, remote, options, race):
+    async def availability(self):
+        async with ClientSession(headers=self.headers, timeout=ClientTimeout(total=4),
+                                 raise_for_status=True) as http:
+            async with http.get(self.base + "/station", allow_redirects=False) as response:
+                if response.status != 200:
+                    return "offline"
+                data = await response.json()
+        if data.get("api_version") != "v1" or not data.get("streamed_standby"):
+            return "upgrade"
+        if data.get("busy"):
+            return "occupied"
+        if not data.get("manager_socket") or not data.get("bridge_online"):
+            return "preparing"
+        state = data.get("standby", {}).get("state")
+        return state if state in ("ready", "disabled", "retrying") else "preparing"
+
+    async def session(self, browser, options, race):
+        if await self.availability() != "ready":
+            raise Problem("Wait for the station to finish preparing.")
+
         async with ClientSession(headers=self.headers, timeout=ClientTimeout(total=15),
                                  raise_for_status=True) as http:
             url = self.base + "/sessions"
-            if remote:
-                options.update(display=self.profile, audio="relay")
-            async with http.post(url, json=options, allow_redirects=False) as response:
+            options.update(display=self.profile, audio="relay", require_standby=True)
+            async with http.post(url, json=options, allow_redirects=False, raise_for_status=False) as response:
+                options.pop("login", None)
+                if response.status == 409:
+                    raise Problem("The warm station was claimed or changed. Check readiness again.")
                 if response.status != 202:
                     raise ConnectionError("Station refused session")
                 info = await response.json()
@@ -82,12 +107,9 @@ class Gateway:
                     kind = msg.json().get("type")
                     if kind == "stop":
                         return
-                    if kind in ("offer", "answer", "request-offer", "ice-candidate"):
-                        if remote:
-                            return
-                        await channels["media"].send_str(msg.data)
-                    else:
-                        await channels["control"].send_str(msg.data)
+                    if kind not in ("pointer", "frame", "keyboard", "dpad", "back", "hold", "visibility"):
+                        return
+                    await channels["control"].send_str(msg.data)
 
             async def forward(ws):
                 async for msg in ws:
@@ -108,21 +130,16 @@ class Gateway:
                                 break
                             if status["state"] != "starting":
                                 raise ConnectionError("Guest unavailable")
-                media = "audio" if remote else "media"
                 async with (http.ws_connect(path + "/control", heartbeat=10,
                                             max_msg_size=8388608) as control,
-                            http.ws_connect(path + "/" + media, heartbeat=10) as stream):
-                    await control.receive_json(timeout=10)
-                    if remote:
-                        self.audio = stream
-                        self.voice_key = secrets.token_urlsafe(32)
-                        hello = {"display": "png", "voice": self.voice_key}
-                    else:
-                        await stream.receive_json(timeout=25)
-                        hello = {"ready": True, "pointer": True, "dpad": True}
-                    channels.update(control=control, media=stream)
-                    await browser.send_json(hello)
-                    await race(forward(control), self.listen(stream) if remote else forward(stream))
+                            http.ws_connect(path + "/audio", heartbeat=10) as stream):
+                    if not (await control.receive_json(timeout=10)).get("ready"):
+                        raise Problem("Station controls unavailable.")
+                    self.audio = stream
+                    self.voice_key = secrets.token_urlsafe(32)
+                    channels.update(control=control)
+                    await browser.send_json({"display": "png", "voice": self.voice_key})
+                    await race(forward(control), self.listen(stream))
 
             try:
                 await race(input_loop(), connect(), renew())
@@ -140,16 +157,18 @@ class Gateway:
 
 
 def configured():
-    mode = os.getenv("RELAY_HEADLESS_MODE", "")
-    if not mode:
+    if not os.getenv("HEADLESS_URL") and not os.getenv("HEADLESS_TOKEN"):
         return None
-    if mode not in ("external", "managed"):
-        raise ValueError("Invalid RELAY_HEADLESS_MODE")
+    if len(os.getenv("HEADLESS_TOKEN", "").strip()) < 32:
+        raise ValueError("Missing or short station token")
     base = os.environ["HEADLESS_URL"]
     target = urlsplit(base)
     if (not target.hostname or target.username or target.password or target.query
-            or target.fragment or target.scheme not in ("https", "http")
-            or (mode == "external" and target.scheme != "https"
-                and target.hostname not in ("127.0.0.1", "localhost", "::1"))):
-        raise ValueError("Use HTTPS for an external station")
-    return Gateway(base, os.environ["HEADLESS_TOKEN"], os.getenv("RELAY_DISPLAY", "png"))
+            or target.fragment or target.path.rstrip("/").endswith("/v1")
+            or (target.scheme != "https" and not (
+                target.scheme == "http" and target.hostname in ("127.0.0.1", "localhost", "::1")))):
+        raise ValueError("Use HTTPS or a loopback Headless URL without /v1")
+    profile = os.getenv("RELAY_DISPLAY", "balanced")
+    if profile not in ("png", "balanced", "economy", "fast", "turbo"):
+        raise ValueError("Unknown Relay display profile")
+    return Gateway(base, os.environ["HEADLESS_TOKEN"], profile)

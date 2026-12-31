@@ -1,88 +1,47 @@
-# Using QSO One Headless with HAMNET Relay
+# QSO One Headless deployment
 
-Relay chooses who starts the station. Both options use the same station
-API and keep the API token in the Relay backend. The browser continues to
-use Relay's session and voice WebSockets. The station handles Android,
-Cuttlefish signaling, frame generation and audio conversion.
+Relay needs Headless 0.9.3 with streamed standby. The station owns boot, guest disposal, input, setup automation and media conversion. Start it independently. Set HEADLESS_PREWARM=1 in its manager and API environments. Its API waits for the manager socket and prepares the guest without a browser request.
 
-These experimental instructions target the Linux Compose launcher on
-feat/mvp and the corresponding [Headless branch](https://github.com/lgpintomkt/qso-one-headless/tree/feat/mvp).
-Use Compose v2 with support for the !override YAML tag. Stop existing Relay
-deployments before testing. The same gateway project and ports are used.
-Leaving RELAY_HEADLESS_MODE unset keeps the original startup path.
+## Local WSL
 
-## External station
+1. Stop the old deployment before changing branches. Do not share a Cuttlefish instance or ports with another station.
+2. Run the station launcher with qsoone.apk and leave it open. It writes the token to ~/.config/qso-one-headless/token in the WSL account.
+3. In the Relay checkout run `sudo bash wsl.sh start`. This uses Linux host networking for the backend to reach 127.0.0.1:8787. The backend serves only a Unix socket to nginx. The station must run on the same Docker host.
+4. Open http://localhost:9443 and wait for readiness. The local listener is trusted. Keep it on loopback. Confirm your licence and diagnostics choice, then connect. Log in using QSO One. Select any network that your account supports.
+5. Disconnect in Relay. Headless discards that guest and prepares another. Stop Relay with `sudo bash wsl.sh stop`. Stop Headless separately.
 
-Start a separate Headless server and place an authenticated HTTPS reverse
-proxy in front of its loopback API. Preserve Authorization, support
-WebSocket upgrades and allow long connections. Use a certificate trusted
-inside the Relay container. Set HEADLESS_TOKEN in the gateway environment
-to the station's shared secret using a protected configuration source.
+## HAMNET deployment
 
-```bash
-export RELAY_HEADLESS_MODE=external
-export HEADLESS_URL=https://station.example.org
-export RELAY_DISPLAY=balanced
-bash start.sh
-```
+Keep the existing station.toml and authorization and login key volumes. Use
+`sudo bash wsl.sh hamnet IP [hostname]` with the assigned HAMNET address.
+The HAMNET listener is published on loopback port 18080. Route only this
+listener through the operator tunnel. Preserve the Host and Origin checks.
+Use the normal approval and enrollment process. With RELAY_AUTO_LOGIN=1
+and an approved browser with a saved enrollment, Relay checks the one-time
+code and passes the login to Headless for that session. Protect operator
+traffic with a trusted encrypted tunnel. Microphone capture needs a secure
+browser context such as localhost. Never publish the local administration
+listener, API, ADB, station token or session URLs to operators.
 
-Relay starts only the gateway containers. No Android image, guest
-manager, KVM or TUN is required on the gateway. The URL must be reachable
-from inside the backend container. External shutdown leaves the station
-running. Use the same environment and run the following command.
+## Separate station
 
-```bash
-docker compose -f compose.yaml -f compose.headless.yaml down
-```
+Set HEADLESS_URL to the trusted HTTPS station base without /v1. Set
+HEADLESS_TOKEN_FILE to a private file containing the shared bearer token
+or supply HEADLESS_TOKEN through the backend environment. Preserve
+WebSocket upgrades, Authorization and long connections at the private
+station proxy. Run `bash start.sh` and `bash start.sh down` with the same
+configuration. RELAY_DISPLAY accepts balanced (default), fast, economy,
+turbo or png.
 
-## Managed station
+## Checks
 
-Use a dedicated Linux station host with the prerequisites in the
-[Headless setup](https://github.com/lgpintomkt/qso-one-headless/blob/feat/mvp/README.md).
-Place a trusted, root-owned checkout on the host. The launcher executes
-its start script as the invoking user. Set an absolute path and supply
-the prebuilt clean Android image. No clone or APK download is performed.
+GET /health on Relay reports standby, ready and busy. The gateway polls
+GET /v1/station and requires v1, streamed_standby, manager_socket,
+bridge_online and a ready guest. An unavailable or incompatible station
+never triggers a cold session. Check the station launcher if the page
+stays on preparing. An HTTP 409 during handoff requires a fresh operator
+request. There is no automatic login, talkgroup or PTT replay.
 
-```bash
-sudo RELAY_HEADLESS_MODE=managed HEADLESS_DIR=/opt/qso-one-headless \
-  ANDROID_IMAGE=station-clean:v1 RELAY_DISPLAY=balanced bash start.sh
-```
-
-Relay generates a station token unless one was supplied. It starts the
-separate relay-station Compose project and manager, joins the Relay backend
-to that project's default network, and starts the gateway. Keep the launcher
-in the foreground. Ctrl+C stops both projects. One station per host is
-supported. If startup reports an existing socket or deployment, first
-check for a running manager. Use the existing installation's shutdown
-procedure before cleaning up a stale socket with guest_manager.py --cleanup.
-Never run cleanup against an active station.
-
-## Operator access
-
-- Open http://localhost:9443 for the local direct WebRTC path. The browser
-  must be able to reach the station's negotiated ICE addresses.
-- For the remote PWA path, set HAMNET_ORIGIN to your assigned HTTP HAMNET
-  origin before starting Relay. Pass it through sudo in managed mode.
-  The gateway publishes the tunnel listener on 127.0.0.1:9444. Use the
-  existing trusted HAMNET tunnel or reverse proxy with the original Host
-  and WebSocket upgrade headers. Keep the local admin port private.
-- The basic tunnel configuration uses owner approval. For a displayed
-  approval code, run `docker compose exec backend python station.py approve CODE`.
-  Existing registration and OTP checks still run first when configured.
-- The remote path uses JPEG or PNG and 8 kHz Relay audio over WebSockets.
-  Set RELAY_DISPLAY to png, economy, balanced, fast or turbo. No public
-  station media ports are needed for this path.
-
-## Scope and commissioning
-
-Both modes allocate disposable sessions. Saved disks and browser session
-resumption are disabled on this provider. Disconnecting releases the lease.
-Existing WSL and custom deployment scripts have not been migrated. This
-launcher does not provision persistent registration, OTP or enrollment
-storage. SIP, IVR and radio PTT automation are not included.
-
-Test operator rejection before approval, two simultaneous clients, screen
-updates, touch, keyboard, audio in both directions and hangup cleanup on
-an isolated station. Stop the gateway during boot and check guest expiry.
-Verify external shutdown leaves its station intact and managed shutdown
-removes the guest. Direct signal success alone does not establish audio.
+The screen and sound use /control and /audio. Relay requests no DMR-specific
+automation or PTT socket. Hold the on-screen QSO One PTT to talk. The
+session ends on disconnect, including loss of the control connection.
