@@ -39,3 +39,15 @@ test("install dialog setup never starts a microphone test", () => {
   assert.equal(elements["#setting"].textContent, "http://cr7cke-2.wg.hamnet.cloud");
   assert.equal(elements.button, undefined);
 });
+
+test("iOS shows the experimental loopback guide without starting capture", () => {
+  for (const device of ["iPhone Safari", "iPad Safari"]) {
+    const ui = setup(device);
+    assert.match(ui["#method"].textContent, /Experimental/);
+    assert.match(ui["#steps"].textContent, /127\.0\.0\.1:8080/);
+    assert.match(ui["#steps"].textContent, /http:\/\/cr7cke-2\.wg\.hamnet\.cloud \(port 80\)/);
+    assert.equal(ui["#setting"].textContent, "http://localhost:8080");
+    assert.match(ui["#verify"].textContent, /Test microphone/);
+    assert.equal(ui.button.hidden, true);
+  }
+});

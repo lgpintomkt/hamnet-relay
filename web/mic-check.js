@@ -23,7 +23,22 @@
     "Standard Firefox for Android does not expose about:config.";
   if (ios) {
     set("method", "iPhone or iPad");
-    set("steps", "Safari has no equivalent station exception. Adding Relay to the Home Screen does not enable HTTP microphone access.");
+    if (remote) {
+      set("method", "iPhone or iPad · Experimental setup");
+      set("steps", [
+        "Safari blocks microphone access on this HTTP address. You can still listen. Adding this page to the Home Screen alone won’t enable the microphone.",
+        "This workaround hasn’t been tested on iOS. Use a trusted HAMNET connection. A local proxy does not encrypt HTTP traffic.",
+        "1. Connect to HAMNET over RF or VPN.",
+        "2. On this device, configure a trusted HTTP reverse proxy with WebSocket support. Bind it only to 127.0.0.1:8080 and forward to " + location.origin + " (port " + (location.port || "80") + ").",
+        "3. Keep the proxy running. In Safari, open this local address:"
+      ].join("\n\n"));
+      set("setting", "http://localhost:8080");
+      set("apply", "4. Use this same address each time. You may need fresh browser approval and OTP enrollment. If you see HTTP 403 or cannot connect, ask the station operator to check proxy support for the station’s Host and Origin checks.");
+      set("verify", "5. Open Microphone setup, tap Test microphone and allow access. Speak for five seconds and check the meter. If access was denied, check Microphone in Safari’s Website Settings.");
+      set("undo", "6. Return to Relay, connect, enable your microphone and hold QSO One’s PTT to talk. Disconnect before stopping the proxy.");
+    } else {
+      set("steps", "Check Microphone in Safari’s Website Settings. Allow access, reload Relay and try Test microphone again.");
+    }
   } else if (remote && (firefox || chromium)) {
     node("caution").hidden = false;
     const firefoxName = android ? "Firefox Nightly for Android" : "Firefox desktop";
