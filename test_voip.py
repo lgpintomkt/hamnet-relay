@@ -202,3 +202,30 @@ class NetworkCalls(unittest.IsolatedAsyncioTestCase):
                                       AsyncMock(return_value="NETWORK_SETUP_REQUIRED"), AsyncMock())
         self.assertIn("web", phrase(event, "en"))
         self.assertEqual(call.phase, "closed")
+
+    async def test_switch_without_release(self):
+        routes = ROUTES + [dict(network="echolink", ptt=True)]
+        call = Call(lambda *_: b"ok", routes, trusted_number=ID)
+        dial(call, "1234561119#")
+        busy = asyncio.Lock()
+
+        async def menu(call):
+            self.assertTrue(busy.locked())
+            self.assertEqual(call.phase, "network")
+            self.assertEqual(dial(call, "2123#"), "connecting")
+
+        async def media(call, channel):
+            if call.network == "dmr":
+                self.assertEqual(dial(call, "*3"), "disconnecting")
+            else:
+                call.close()
+
+        async def serve(**kw):
+            await kw["handler"](Mock(group=9, route=Mock(network="dmr")))
+            self.assertEqual(await kw["next_route"]("dmr"), ("echolink", "123"))
+            await kw["handler"](Mock(group="123", route=Mock(network="echolink")))
+            self.assertIsNone(await kw["next_route"]("echolink"))
+
+        with patch("enrollment.phone_credentials", return_value=["test","password"]):
+            self.assertEqual(await gateway.connect(call, None, busy, serve, media, menu=menu), "closed")
+        self.assertFalse(busy.locked())

@@ -86,3 +86,10 @@ No server password or dial string belongs in this table. Unconfigured networks
 can return NETWORK_SETUP_REQUIRED. Keep external calls disabled until APK checks,
 trunk identity, DTMF privacy, revocation during calls and release on media loss
 have been tested. See NETWORKS.md in the Headless feature branch.
+
+Pass an async menu(call) to gateway.connect for in-session switching.
+On *3, return from media with the call in disconnecting state. After
+confirmed hangup the gateway returns to the network menu, holding the
+station lock. Feed digits through call.digit until connecting or closed
+and return from menu. The SDK keeps the lease and audio stream until
+the caller exits. Cancel the runner on SIP loss or timeout.

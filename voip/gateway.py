@@ -15,9 +15,10 @@ def incoming(registry, capabilities, *, trusted_number=None):
                 destinations=registry.voip_destinations)
 
 
-async def connect(call, registry, busy, serve, media):
+async def connect(call, registry, busy, serve, media, *, menu=None):
     """Bind serve_dmr for DMR and serve_network for other routes with bind_sdk.
 
+    Supply menu(call) to collect the next route after *3 in the same lease.
     The caller must cancel this coroutine on SIP loss, even during startup.
     media bridges the verified call and returns after *3 or hangup.
     """
@@ -33,17 +34,32 @@ async def connect(call, registry, busy, serve, media):
         return enrollment.phone_credentials(registry, call.identifier, call.revision)
 
     async def handler(radio):
-        if call.network != "dmr" and radio.route.network != call.network:
+        if (menu or call.network != "dmr") and radio.route.network != call.network:
             raise Problem("Unexpected network")
         if call.connected(radio.group) != "receiving":
             raise Problem("Unexpected destination")
         await media(call, radio)
+
+    async def next_route(current):
+        if current != call.network or call.phase != "disconnecting":
+            return None
+        if call.disconnected() != "network":
+            return None
+        await menu(call)
+        if call.phase != "connecting" or call.tick() or not call.revision:
+            return None
+        # Recheck that the linked enrollment remains valid without logging in again.
+        await credentials()
+        return call.network, str(call.group)
 
     try:
         async with busy, asyncio.timeout_at(asyncio.get_running_loop().time() +
                                            call.session_end - call.clock()):
             target = (dict(group=call.group) if call.network == "dmr"
                       else dict(network=call.network, destination=call.group))
+            if menu:
+                target = dict(network=call.network, destination=str(call.group),
+                              next_route=next_route, via_dmr=True)
             outcome = await serve(**target, licensed=True, private=call.private,
                                   credentials=credentials, handler=handler)
         if isinstance(outcome, str):
