@@ -128,6 +128,24 @@ window.stationAccess = function (connect) {
   }
 
   function render(data) {
+    const phone = data.telephone;
+    const phonePanel = get("telephone");
+    if (phonePanel) {
+      phonePanel.hidden = !phone;
+      if (phone) {
+        get("phone-number").textContent = phone.number;
+        get("phone-id").textContent = phone.id;
+        get("phone-info").textContent = !data.hasLogin
+          ? "Complete authenticator enrollment below first."
+          : phone.linked
+            ? "Call with a fresh authenticator code. From another network, enter your ID followed by # first."
+            : "Link this browser’s enrollment to use its authenticator for telephone access.";
+        const button = get("phone-action");
+        button.hidden = !data.hasLogin;
+        button.textContent = phone.linked ? "Disable telephone access" : "Enable telephone access";
+        button.onclick = () => update(phone.linked ? "unlink-phone" : "link-phone");
+      }
+    }
     const previous = status;
     const box = get("save-login");
     if (box) {
@@ -198,7 +216,7 @@ window.stationAccess = function (connect) {
       if (action === "connect" && status === "approved" &&
           get("share-mic")?.checked && window.canShareMic?.())
         mic = window.prepareMic();
-      if (["request", "forget", "delete-profile", "remove-login"].includes(action)) {
+      if (["request", "forget", "delete-profile", "remove-login", "link-phone", "unlink-phone"].includes(action)) {
         const response = await fetch("/access/" + action, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ callsign: input.value }),

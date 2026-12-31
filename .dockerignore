@@ -9,3 +9,5 @@
 !enrollment/form.html
 !enrollment/LICENSE.qrcode
 !headless.py
+!voip
+!voip/*.py

@@ -4,6 +4,7 @@ WORKDIR /app
 RUN pip install --no-cache-dir aiohttp==3.14.5 "cryptography>=44" && mkdir -p /run/relay/owned /var/lib/relay/owned && chown 10001:10001 /run/relay/owned /var/lib/relay/owned
 COPY headless.py access.py station.py ./
 COPY enrollment ./enrollment
+COPY voip ./voip
 RUN mkdir /app/vault && touch /app/vault/.initialized && chown 10001:10001 /app/vault && chmod 700 /app/vault
 COPY web ./web
 USER 10001:10001

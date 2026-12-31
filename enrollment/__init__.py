@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
 import access
+from voip import identity
 from headless import Problem
 
 ROOT = Path(__file__).parent
@@ -29,6 +30,13 @@ def initialize(db):
         last_step INTEGER DEFAULT -1, failures INTEGER DEFAULT 0, lock_until INTEGER DEFAULT 0)""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS clear_enrollment AFTER DELETE ON browsers
                 BEGIN DELETE FROM enrollments WHERE owner=OLD.token; END""")
+
+    db.execute("""CREATE TABLE IF NOT EXISTS telephone (
+        call TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS unlink_phone AFTER DELETE ON enrollments
+                BEGIN DELETE FROM telephone WHERE owner=OLD.owner; END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS replace_phone AFTER UPDATE OF record ON enrollments
+                BEGIN DELETE FROM telephone WHERE owner=OLD.owner; END""")
 
 
 def master(create=False):
@@ -141,13 +149,79 @@ def status(registry, token, delete=False):
                                (owner,)).fetchone())
 
 
-def authorize(registry, token, code):
+def telephone(registry, token, enabled=None):
+    """Only the currently approved browser can link or unlink its enrollment."""
+    if not registry.voip_number or not registry.remember:
+        return None
     owner = access.digest(token)
     with registry.transaction() as db:
+        state = registry.lookup(db, token)
+        if state["status"] != "approved":
+            return None
+        call = state["callsign"]
+        try:
+            identifier = identity.number(call)
+        except ValueError:
+            return None
+        linked = db.execute("SELECT owner FROM telephone WHERE call=?", (call,)).fetchone()
+        if enabled is True:
+            if linked and linked["owner"] != owner:
+                raise Problem("Disable telephone access on the linked browser first.")
+            if not db.execute("SELECT 1 FROM enrollments WHERE owner=? AND record IS NOT NULL",
+                              (owner,)).fetchone():
+                raise Problem("Complete authenticator enrollment first.")
+            db.execute("INSERT OR IGNORE INTO telephone VALUES (?,?)", (call, owner))
+        elif enabled is False:
+            db.execute("DELETE FROM telephone WHERE owner=?", (owner,))
+        return {"number": registry.voip_number, "id": identifier,
+                "linked": bool(db.execute("SELECT 1 FROM telephone WHERE owner=?", (owner,)).fetchone())}
+
+
+def _phone_owner(db, identifier):
+    try:
+        call = identity.decode(identifier)
+    except ValueError:
+        raise Problem("Telephone access unavailable") from None
+    row = db.execute("""SELECT t.owner FROM telephone t JOIN browsers b
+                        ON b.token=t.owner AND b.call=t.call
+                        WHERE t.call=? AND b.code IS NULL""", (call,)).fetchone()
+    if not row:
+        raise Problem("Telephone access unavailable")
+    return row["owner"]
+
+
+def authorize(registry, token, code):
+    return _verify(registry, token, code, telephone_id=None)
+
+
+def authorize_phone(registry, identifier, code):
+    """Internal only. Never accept a caller-supplied browser token."""
+    if not registry.voip_number or not identifier:
+        raise Problem("Telephone access unavailable")
+    return _verify(registry, None, code, telephone_id=identifier)
+
+
+def phone_credentials(registry, identifier, revision):
+    with registry.transaction() as db:
+        owner = _phone_owner(db, identifier)
+        row = db.execute("SELECT record FROM enrollments WHERE owner=?", (owner,)).fetchone()
+        if (not registry.voip_number or not registry.remember or not row or not row["record"]
+                or hashlib.sha256(row["record"]).digest() != revision):
+            raise Problem("Enrollment changed")
+        return json.loads(unseal(row["record"], "login:", owner))[:2]
+
+
+def _verify(registry, token, code, *, telephone_id):
+    with registry.transaction() as db:
         now = int(time.time())
+        if telephone_id is not None:
+            owner = _phone_owner(db, telephone_id)
+        else:
+            if registry.lookup(db, token)["status"] != "approved":
+                raise Problem("Enroll this approved browser first.")
+            owner = access.digest(token)
         row = db.execute("SELECT * FROM enrollments WHERE owner=?", (owner,)).fetchone()
-        if (not registry.remember or registry.lookup(db, token)["status"] != "approved"
-                or not row or not row["record"]):
+        if not registry.remember or not row or not row["record"]:
             raise Problem("Enroll this approved browser first.")
         if row["lock_until"] > now:
             raise Problem("Auto login temporarily locked. Try again in five minutes.")

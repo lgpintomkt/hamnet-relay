@@ -39,3 +39,13 @@ max_devices = 3
 enabled = false
 mycall = ""
 route = "cms"
+
+# Dedicated inbound extension, separate from the operator's contact number.
+# Enable only with automatic login and a working gateway.
+[voip]
+enabled = false
+number = ""
+username = ""
+registrar = ""
+port = 5060
+password_file = "/run/secrets/voip_password"

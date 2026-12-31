@@ -168,6 +168,8 @@ async def browser_access(req):
         if AUTO_LOGIN and ACCESS.remember and state["status"] == "approved":
             state["autoLogin"] = True
             state["hasLogin"] = enrollment.status(ACCESS, token)
+            if ACCESS.voip_number:
+                state["telephone"] = enrollment.telephone(ACCESS, token)
             state["browserRef"] = access.digest(token)[:16]
             if not state["hasLogin"]:
                 state["enrollmentEmail"] = ACCESS.enrollment_email
@@ -177,6 +179,16 @@ async def browser_access(req):
         return web.json_response({"enabled": True, **ACCESS.public, **state})
     if req.headers.get("Origin") != "http://" + req.host or req.content_type != "application/json":
         raise web.HTTPForbidden()
+    if req.path in ("/access/link-phone", "/access/unlink-phone"):
+        if not AUTO_LOGIN or not ACCESS.voip_number:
+            raise web.HTTPForbidden()
+        try:
+            phone = enrollment.telephone(ACCESS, token, enabled=req.path == "/access/link-phone")
+        except Problem as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        if not phone:
+            raise web.HTTPForbidden()
+        return web.json_response(phone)
     if req.path == "/access/remove-login":
         if not ACCESS.remember or ACCESS.state(token)["status"] != "approved":
             raise web.HTTPForbidden()
@@ -307,6 +319,8 @@ def build():
     app.router.add_get("/audio-status", audio_status)
     app.router.add_get("/voice", operator_voice)
     app.router.add_get("/otp-session", station)
+    app.router.add_post("/access/link-phone", browser_access)
+    app.router.add_post("/access/unlink-phone", browser_access)
     app.router.add_post("/access/remove-login", browser_access)
     app.router.add_get("/session", station)
     app.router.add_static("/", ROOT)

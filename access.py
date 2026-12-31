@@ -38,6 +38,13 @@ class Registry:
     def __init__(self, path, database):
         with open(path, "rb") as file:
             config = tomllib.load(file)
+        phone = config.get("voip", {})
+        self.voip_number = None
+        if phone.get("enabled") is True:
+            number = phone.get("number")
+            if not isinstance(number, str) or not re.fullmatch("[0-9]{2,32}", number):
+                raise ValueError("Set the VoIP station number as a digit string")
+            self.voip_number = number
         # Keep personal email out of the public contact response.
         address = config.get("enrollment", {}).get("email", "")
         self.enrollment_email = address if isinstance(address, str) and re.fullmatch(

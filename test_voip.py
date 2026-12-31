@@ -1,0 +1,164 @@
+import asyncio
+import base64
+import json
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch, Mock, AsyncMock
+
+from aiohttp.test_utils import AioHTTPTestCase
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.twofactor.totp import TOTP
+
+import access
+import enrollment
+import station
+import test_access
+from voip import gateway, identity
+from voip.ivr import Call
+
+ID = "237370235232"
+ROUTES = [dict(network="dmr", provider="brandmeister", destination="visible_group", ptt=True)]
+
+
+def dial(call, digits):
+    for digit in digits:
+        result = call.digit(digit)
+    return result
+
+
+class Menu(unittest.TestCase):
+    def setUp(self):
+        self.now = 100
+        self.verify = Mock(return_value=b"revision")
+        self.call = Call(self.verify, ROUTES, trusted_number=ID, clock=lambda: self.now)
+
+    def test_pairs(self):
+        self.assertEqual(identity.decode(ID), "CR7CKE")
+        self.assertEqual(identity.number("cr7cke"), ID)
+        self.assertEqual(identity.number("CQ0ELX"), "237200325392")
+        for char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789":
+            self.assertEqual(identity.decode(identity.number("0A"+char)), "0A"+char)
+        for bad in ["☃", "000000", "994000", ID+"1", "+351"+ID, "１２３４５６"]:
+            with self.assertRaises(ValueError):
+                identity.decode(bad)
+        with self.assertRaises(ValueError):
+            identity.number("CR7CKE/P")
+
+    def test_external(self):
+        call = Call(self.verify, [])
+        self.assertEqual(call.phase, "identify")
+        self.assertEqual(dial(call, ID+"#"), "code")
+        self.assertEqual(dial(call, "001234"), "consent")
+        self.verify.assert_called_once_with(ID, "001234")
+        self.assertEqual(dial(call, "21"), "unsupported")
+        self.assertFalse(call.private)
+
+    def test_failures(self):
+        self.verify.side_effect = station.Problem("Private reason")
+        self.assertEqual(dial(self.call, "123456"*3), "closed")
+        self.assertFalse(self.call.buffer)
+        self.assertIsNone(self.call.identifier)
+
+    def connected(self):
+        self.assertEqual(self.call.phase, "code")
+        self.assertEqual(dial(self.call, "001234111268401#"), "connecting")
+        self.assertTrue(self.call.private)
+        self.assertEqual(self.call.connected(268401), "receiving")
+
+    def test_no_delayed_keying(self):
+        self.connected()
+        self.assertEqual(dial(self.call, "*9"), "preparing_ptt")
+        self.assertIsNone(self.call.digit("9"))
+        self.assertEqual(dial(self.call, "#"), "releasing")
+        self.assertEqual(self.call.prepared(268401), "closed")
+
+    def test_ptt(self):
+        self.connected()
+        dial(self.call, "*9")
+        self.assertEqual(self.call.prepared(268401), "ready_ptt")
+        self.assertEqual(dial(self.call, "9"), "pressing")
+        self.assertEqual(self.call.pressed(), "transmitting")
+        self.assertEqual(dial(self.call, "#"), "releasing")
+        self.call.released()
+        self.assertEqual(dial(self.call, "*3"), "disconnecting")
+        self.assertEqual(self.call.disconnected(), "network")
+
+    def test_timeout(self):
+        self.connected()
+        dial(self.call, "*9")
+        self.call.prepared(268401)
+        self.now += 6
+        self.assertEqual(self.call.tick(), "releasing")
+        self.now += 4
+        self.assertEqual(self.call.tick(), "closed")
+
+
+class Phone(AioHTTPTestCase):
+    get_application = test_access.AccessTests.get_application
+    host = test_access.AccessTests.host
+    headers = test_access.AccessTests.headers
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.enterContext(patch.object(station, "AUTO_LOGIN", True))
+        self.enterContext(patch.object(enrollment, "KEY", Path(self.store.database).with_name("key")))
+        self.store.voip_number = "01234"
+        self.token, state = self.store.request("", "CR7CKE")
+        self.headers = dict(self.headers, Cookie=access.COOKIE+"="+self.token)
+        self.store.command(["approve", state["code"]])
+        self.seed = b"12345678901234567890"
+        self.code = TOTP(self.seed, 6, hashes.SHA1(), 30).generate(int(time.time())).decode()
+
+    def enroll(self):
+        owner = access.digest(self.token)
+        data = json.dumps(["test", "password", base64.b32encode(self.seed).decode()]).encode()
+        record = enrollment.seal(enrollment.master(True), "login:", owner, data)
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO enrollments(owner,record) VALUES (?,?)", (owner, record))
+
+    async def test_link_and_revoke(self):
+        async def link(headers):
+            return await self.client.post("/access/link-phone", headers=headers, json={})
+        self.assertEqual((await link(self.headers)).status, 409)
+        self.enroll()
+        self.assertEqual((await link(dict(self.headers, Origin="http://bad"))).status, 403)
+        self.assertEqual(await (await link(self.headers)).json(),
+                         dict(number="01234", id=ID, linked=True))
+        revision = enrollment.authorize_phone(self.store, ID, self.code)
+        with self.assertRaises(station.Problem):
+            enrollment.authorize(self.store, self.token, self.code)
+        self.store.forget(self.token)
+        with self.assertRaises(station.Problem):
+            enrollment.phone_credentials(self.store, ID, revision)
+
+    async def test_web_code_is_consumed(self):
+        self.enroll()
+        enrollment.telephone(self.store, self.token, True)
+        enrollment.authorize(self.store, self.token, self.code)
+        with self.assertRaises(station.Problem):
+            enrollment.authorize_phone(self.store, ID, self.code)
+        enrollment.status(self.store, self.token, delete=True)
+        self.assertFalse(enrollment.telephone(self.store, self.token)["linked"])
+
+    async def test_gateway(self):
+        self.enroll()
+        enrollment.telephone(self.store, self.token, True)
+        call = gateway.incoming(self.store, dict(radio_routes=ROUTES), trusted_number=ID)
+        self.assertEqual(dial(call, self.code+"1119#"), "connecting")
+        busy = asyncio.Lock()
+
+        async def serve(**kwargs):
+            self.assertTrue(busy.locked())
+            self.assertEqual(await kwargs["credentials"](), ["test", "password"])
+            await kwargs["handler"](Mock(group=9))
+
+        async def media(call, radio):
+            self.assertEqual(call.phase, "receiving")
+            dial(call, "*3")
+
+        self.assertEqual(await gateway.connect(call, self.store, busy, serve, media), "network")
+        self.assertFalse(busy.locked())
+        async with busy:
+            dial(call, "119#")
+            self.assertEqual(await gateway.connect(call, self.store, busy, AsyncMock(), media), "STATION_BUSY")
