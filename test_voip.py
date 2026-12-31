@@ -162,3 +162,43 @@ class Phone(AioHTTPTestCase):
         async with busy:
             dial(call, "119#")
             self.assertEqual(await gateway.connect(call, self.store, busy, AsyncMock(), media), "STATION_BUSY")
+
+
+class NetworkCalls(unittest.IsolatedAsyncioTestCase):
+    async def test_dispatch(self):
+        from voip.routes import KEYS, aliases
+        names = aliases({"m17": {"42": "M17-TEST A"}, "iax direct": {"42": "Home"}})
+        for key, network in KEYS.items():
+            with self.subTest(network=network):
+                routes = ROUTES + [dict(network=network, ptt=True)]
+                call = Call(lambda *_: b"ok", routes, trusted_number=ID, destinations=names)
+                self.assertEqual(dial(call, "1234561"+key+("1" if key=="1" else "")+"42#"), "connecting")
+                expected = names.get(network, {}).get("42", "42")
+                async def serve(**kw):
+                    if network == "dmr":
+                        self.assertEqual(kw["group"], 42)
+                    else:
+                        self.assertEqual((kw["network"], kw["destination"]), (network, expected))
+                    await kw["handler"](Mock(group=call.group, route=Mock(network=network)))
+
+                async def media(call, channel):
+                    self.assertEqual(dial(call, "*3"), "disconnecting")
+
+                self.assertEqual(await gateway.connect(call, None, asyncio.Lock(), serve, media), "network")
+
+    def test_denied(self):
+        from voip.routes import aliases
+        for entries in ({"unknown": {}}, {"m17": {"*": "x"}}, {"ysf": {"7": "bad\nname"}}):
+            with self.assertRaises(ValueError):
+                aliases(entries)
+        call = Call(lambda *_: b"ok", [dict(network="ysf", ptt=False)], trusted_number=ID)
+        self.assertEqual(dial(call, "12345614"), "unsupported")
+
+    async def test_setup_prompt(self):
+        from voip.prompts import phrase
+        call = Call(lambda *_: b"ok", [dict(network="ysf", ptt=True)], trusted_number=ID)
+        self.assertEqual(dial(call, "1234561412#"), "connecting")
+        event = await gateway.connect(call, None, asyncio.Lock(),
+                                      AsyncMock(return_value="NETWORK_SETUP_REQUIRED"), AsyncMock())
+        self.assertIn("web", phrase(event, "en"))
+        self.assertEqual(call.phase, "closed")

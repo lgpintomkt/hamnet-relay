@@ -3,13 +3,16 @@ from time import monotonic
 
 from headless import Problem
 from voip.identity import decode
+from voip.routes import KEYS
 
 
 class Call:
-    def __init__(self, verify, routes, *, trusted_number=None, clock=monotonic):
+    def __init__(self, verify, routes, *, trusted_number=None, clock=monotonic, destinations=None):
         self.verify = verify
         self.clock = clock
         self.routes = routes
+        self.network = None
+        self.destinations = destinations or {}
         self.identifier = None
         if trusted_number is not None:
             try:
@@ -126,9 +129,11 @@ class Call:
                 if not self.revision:
                     return self._failure()
                 return self._enter("consent")
-            if not value or not 1 <= int(value) <= 16777215:
+            limit = {"dmr": 16777215, "p25": 65535, "nxdn": 65535}.get(self.network, 99999999)
+            shortcut = self.destinations.get(self.network, {}).get(value)
+            if not shortcut and (not value or not 1 <= int(value) <= limit):
                 return "invalid_group"
-            self.group = int(value)
+            self.group = int(value) if self.network == "dmr" else (shortcut or value)
             return self._enter("connecting", 240)
         if self.phase == "consent":
             if key not in ("1", "2"):
@@ -138,12 +143,15 @@ class Call:
         if self.phase == "network":
             if key == "#":
                 return "network"
-            if key == "1" and any(
-                r.get("network") == "dmr" and r.get("provider") == "brandmeister"
-                and r.get("destination") == "visible_group" and r.get("ptt") is True
+            name = KEYS.get(key)
+            if name and any(
+                r.get("network") == name and r.get("ptt") is True
+                and (name != "dmr" or (r.get("provider") == "brandmeister"
+                                       and r.get("destination") == "visible_group"))
                 for r in self.routes
             ):
-                return self._enter("provider")
+                self.network = name
+                return self._enter("provider" if name == "dmr" else "destination")
             return "unsupported"
         if self.phase == "provider":
             if key == "*":

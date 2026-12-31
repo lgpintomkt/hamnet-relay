@@ -40,10 +40,13 @@ class Registry:
             config = tomllib.load(file)
         phone = config.get("voip", {})
         self.voip_number = None
+        self.voip_destinations = {}
         if phone.get("enabled") is True:
             number = phone.get("number")
             if not isinstance(number, str) or not re.fullmatch("[0-9]{2,32}", number):
                 raise ValueError("Set the VoIP station number as a digit string")
+            from voip.routes import aliases
+            self.voip_destinations = aliases(phone.get("destinations", {}))
             self.voip_number = number
         # Keep personal email out of the public contact response.
         address = config.get("enrollment", {}).get("email", "")

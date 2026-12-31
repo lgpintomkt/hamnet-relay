@@ -49,3 +49,9 @@ username = ""
 registrar = ""
 port = 5060
 password_file = "/run/secrets/voip_password"
+
+# Optional keypad shortcuts to exact visible names. Use quoted keys.
+# [voip.destinations.m17]
+# "42" = "M17-TEST A"
+# [voip.destinations."iax direct"]
+# "10" = "Home"

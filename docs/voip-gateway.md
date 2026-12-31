@@ -47,13 +47,42 @@ TOTP replay counter and lockout. Expiry, deletion or replacement removes
 the link. No new public telephone authentication endpoint is exposed.
 
 The Relay-side runner expects the station's shared busy lock, the matching
-Headless SDK serve_dmr bound to its private URL and token, and a media
+Headless SDK via `voip.gateway.bind_sdk(base, token)`, and a media
 callback. Only pass trusted_number from an authenticated native PBX route.
 Pass no number on external trunks. Never log DTMF. Use the private SIP
 password file on the telephony service only. The SIP settings in the
 example are reserved for the upcoming adapter.
 
-The matching Headless branch advertises radio_routes. Currently only
-visible BrandMeister group rows are supported. Keep external calls disabled
-until trunk identity, DTMF privacy, revocation during calls and release on
-media loss have been tested.
+## Network keys
+
+After consent, choose a network. The matching Headless branch must advertise
+its route with PTT enabled. Set HEADLESS_NETWORKS=1 on the staging backend.
+Only DMR has a provider step. Use 1 for BrandMeister. End the destination with #.
+
+| Key | Network | Destination |
+| --- | --- | --- |
+| 1 | DMR | Visible group |
+| 2 | EchoLink | Node or shortcut |
+| 3 | AllStarLink | Node |
+| 4 | YSF | Room number or shortcut |
+| 5 | D-STAR | Reflector shortcut |
+| 6 | M17 | Reflector shortcut |
+| 7 | P25 | Talkgroup |
+| 8 | NXDN | Talkgroup |
+| 9 | IAX Direct | Saved profile shortcut |
+| 0 | Beacon | Room number or shortcut |
+| * | IRLP if available | Node |
+
+For a named destination, configure a shortcut in station.toml matching the
+exact visible label. For example, with the following entry dial 6 then 42#.
+
+```toml
+[voip.destinations.m17]
+"42" = "M17-TEST A"
+```
+
+This is an illustrative name. A shortcut takes priority over direct input.
+No server password or dial string belongs in this table. Unconfigured networks
+can return NETWORK_SETUP_REQUIRED. Keep external calls disabled until APK checks,
+trunk identity, DTMF privacy, revocation during calls and release on media loss
+have been tested. See NETWORKS.md in the Headless feature branch.
