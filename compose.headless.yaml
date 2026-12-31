@@ -1,0 +1,4 @@
+# Linux host loopback only. The gateway serves HTTP over its Unix socket.
+services:
+  backend:
+    network_mode: host

@@ -52,7 +52,7 @@ window.prepareMic = function () {
 };
 
 window.startVoice = function (s, key) {
-  const socket = new WebSocket("ws://" + location.host + "/voice");
+  const socket = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/voice");
   const talk = $("#talk"), sound = $("#sound");
   let ctx = s.joinMic?.takeContext(), pipe, ready = false, muted = true, loading, pending;
   let attempted = false;

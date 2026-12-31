@@ -99,67 +99,16 @@ class Profiles(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidTag):
             await profiles.begin(self.store, self.token, reader, writer)
 
-    async def test_lease_consent(self):
-        for opt_in, disconnect in [(False, True), (True, False), (True, True)]:
-            reader = asyncio.StreamReader()
-            reader.feed_data(b"READY\n")
-            writer = MagicMock(spec=asyncio.StreamWriter)
-            class Socket(dict):
-                send_json = AsyncMock()
-                async def receive(self):
-                    await asyncio.Future()
-            ws = Socket({station.SAVE_REQUESTED: disconnect})
-            if opt_in:
-                ws[station.PROFILE_TOKEN] = self.token
-            with (patch.object(asyncio, "open_unix_connection", return_value=(reader, writer)),
-                  patch.object(station, "ACCESS", self.store),
-                  patch.object(station, "SAVE_ENABLED", True),
-                  patch.object(station, "screen_loop"),
-                  patch.object(profiles, "begin") as restore,
-                  patch.object(profiles, "finish") as capture):
-                await station.fresh_session(ws, remote=True)
-                writer.write.assert_called_once_with(b"P" if opt_in else b"T")
-                self.assertEqual(restore.await_count, int(opt_in))
-                self.assertEqual(capture.await_count, int(opt_in and disconnect))
-                writer.close.assert_called_once()
 
 
 from aiohttp.test_utils import AioHTTPTestCase
-from aiohttp import WSServerHandshakeError
 
 
-class ConsentRoute(AioHTTPTestCase):
+class EphemeralOnly(AioHTTPTestCase):
     async def get_application(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.store = access.Registry("station.toml.example", Path(tmp.name) / "db")
-        self.host = "44.148.209.191"
-        self.headers = {"Origin": "http://" + self.host, "Host": self.host, "X-Relay-Port": "8081"}
-        for k, v in dict(ACCESS=self.store, SAVE_ENABLED=True, busy=asyncio.Lock(),
-                         HAMNET=self.headers["Origin"]).items():
-            self.enterContext(patch.object(station, k, v))
         return station.build()
 
-    async def test_routes(self):
-        with patch.object(station, "SAVE_ENABLED", False), self.assertRaises(WSServerHandshakeError):
-            await self.client.ws_connect("/profile-session", headers=self.headers)
-        token, state = self.store.request("", "CT1ABC")
-        h = dict(self.headers, Cookie=access.COOKIE + "=" + token)
-        with patch.object(station, "fresh_session") as begin:
-            async with self.client.ws_connect("/profile-session", headers=h) as ws:
-                self.assertIn("error", await ws.receive_json())
-            begin.assert_not_awaited()
-            self.store.command(["approve", state["code"]])
-            for endpoint in ["/session", "/profile-session"]:
-                async with self.client.ws_connect(endpoint, headers=h) as ws:
-                    await ws.receive()
-                expected = token if endpoint == "/profile-session" else None
-                self.assertEqual(begin.await_args.args[0].get(station.PROFILE_TOKEN), expected)
-        profiles.save(self.store, token, b"example")
-        data = await (await self.client.get("/access", headers=h)).json()
-        self.assertTrue(data["saved"])
-        self.assertNotIn(token, str(data))
-        self.assertNotIn("example", str(data))
-        result = await self.client.post("/access/delete-profile", headers=h, json={})
-        self.assertEqual(result.status, 200)
-        self.assertIsNone(profiles.load(self.store, token))
+    async def test_no_profile_claim(self):
+        for route in ("/profile-session", "/access/delete-profile"):
+            response = await self.client.get(route, headers={"Host": "localhost:9443"})
+            self.assertEqual(response.status, 404)

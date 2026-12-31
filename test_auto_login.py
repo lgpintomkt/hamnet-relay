@@ -78,12 +78,6 @@ class Login(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(android.Problem, "Obscured screen"):
                 await android.wait_after_submit()
 
-    def test_private_errors(self):
-        with self.assertLogs(level="WARNING") as logs:
-            error = station.login_failure(android.Problem("sensitive-example"), "email")
-        self.assertNotIn("sensitive-example", str(error) + str(logs.output))
-        self.assertIn("email", str(error))
-
     async def test_unrecognized_form_or_focus(self):
         load = Mock()
         self.assertIsNone(page(secret=False))
@@ -149,16 +143,16 @@ class Storage(unittest.TestCase):
             code = gen.generate(now).decode()
             revision = enrollment.authorize(self.store,token,code)
             self.assertEqual(enrollment.credentials(self.store,token,revision)[1],"test word")
-            with self.assertRaises(android.Problem):
+            with self.assertRaises(station.Problem):
                 enrollment.authorize(self.store,token,code)
             for _ in range(4):
-                with self.assertRaises(android.Problem):
+                with self.assertRaises(station.Problem):
                     enrollment.authorize(self.store,token,"bad")
         with patch("time.time",return_value=now+30):
-            with self.assertRaisesRegex(android.Problem,"locked"):
+            with self.assertRaisesRegex(station.Problem,"locked"):
                 enrollment.authorize(self.store,token,gen.generate(now+30).decode())
         self.store.forget(token)
-        with self.assertRaises(android.Problem):
+        with self.assertRaises(station.Problem):
             enrollment.credentials(self.store,token,revision)
 
 

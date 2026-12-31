@@ -4,6 +4,8 @@
 
 **An installable web client for a remote QSO One station.** Open Relay in a browser to see the Android display, operate QSO One with touch or a keyboard, and send microphone audio to the station.
 
+[Deploy the QSO One Headless backend](HEADLESS.md). This branch requires a separate Headless station running version 0.9.3 or later.
+
 The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay. This is the first ever **WebDV** system. It was built around **QSO One** today with the architecture to support additional platforms in the future.
 
 ## What is WebDV?
@@ -18,7 +20,7 @@ HAMNET Relay is a self-hosted implementation of WebDV. **QSO One is the first su
 
 - **Station owners** run Relay and QSO One on their own server. They manage user access, authentication, network routing, and Internet connectivity for QSO One.
 - **Operators** connect to the station over HAMNET using a desktop browser or the **installable Progressive Web App (PWA)**, which can be added installed on any Android or iOS smartphone for a native-like experience. Relay streams the station's display and audio to the client while sending microphone audio and controls back to the station.
-- **Dedicated single-operator sessions.** Each station serves one operator at a time—Relay spins up a fresh Android guest instance for each accepted connection and tears it down when the session ends.
+- **Dedicated single-operator sessions.** Each station serves one operator at a time—Headless prepares a fresh guest before each session and removes it when the session ends.
 
 ### Roadmap: Relay Lite
 
@@ -50,13 +52,10 @@ The combination of independent Internet access technologies and layered backup p
 
 ## Quick start
 
-Follow [station setup](docs/station.md) to prepare a clean, bootable Cuttlefish image with QSO One installed. Start the manager on the Docker host with your local image name and device ID.
+Start QSO One Headless first with prewarming enabled. For the local WSL setup run
+`sudo bash wsl.sh start` in the Relay checkout. See [deployment and access options](HEADLESS.md).
 
-```bash
-sudo ANDROID_IMAGE=station-clean:v1 CVD_ID=cvd_1-1-1 bash start.sh
-```
-
-Open [http://localhost:9443](http://localhost:9443) for local testing. Leave the manager running. Sign in inside QSO One after each cold boot. Refreshing the page starts a new session once the previous connection has ended.
+Open [http://localhost:9443](http://localhost:9443). After standby is ready, confirm your licence and diagnostics preference and connect. Use the QSO One screen to sign in and choose your network.
 
 | To | In Relay |
 | --- | --- |
@@ -66,7 +65,7 @@ Open [http://localhost:9443](http://localhost:9443) for local testing. Leave the
 | Stop sharing | Select **Mic on** or hide the tab. |
 | Finish | Sign out in QSO One, then select **Disconnect**. The manager removes the guest. |
 
-Follow the [shutdown instructions](docs/station.md) for your launch method. The manager leaves the old relay-android container alone.
+Run `sudo bash wsl.sh stop` to stop Relay. Shut down the station separately.
 
 ## Handling a WebDV enrollment email
 
@@ -151,28 +150,11 @@ files. See the [enrollment guide](enrollment/README.md) for setup and revocation
 
 ## How it works
 
-```mermaid
-flowchart TD
-    P[Browser PWA] <-->|HTTP and WebSocket| N[nginx on localhost]
-    N <-->|Unix socket| B[Python aiohttp backend]
-    B -->|Unix socket| M[Host guest manager]
-    M -->|Create and remove| A
-    B -->|Launch and navigation via ADB| A[Android guest]
-    B <-->|Signaling| C[Cuttlefish]
-    P <-->|WebRTC audio, video and input| C
-    C <--> A
-    A -->|QSO One| S[Upstream services]
-```
-
-The Python service checks the guest and coordinates one active session. The browser exchanges media directly with Cuttlefish. A working HTTP status check alone does not establish that the video and audio paths are reachable.
+The browser connects to Relay through nginx. Relay authenticates the operator, claims a prewarmed guest, and forwards display frames, controls and duplex audio through the private Headless API. Headless operates Android and owns the guest lifecycle. Relay never selects a network.
 
 ## Development
 
-- [Station setup and troubleshooting](docs/station.md) covers the Docker layout, diagnostic commands and remote deployment requirements.
-- [Browser client](web/) contains the PWA, manifest, icons and static asset cache.
-- [Session server](station.py) handles WebSocket signaling and input. [Android control](android.py) contains the ADB client and onboarding logic.
-
-Run `python3 -m unittest -v` from the checkout with Python 3.11+ and aiohttp installed. The host manager tests run outside the backend image. The tests cover access checks, session exclusivity, onboarding, navigation, touch mapping and the ADB wire protocol. They use simulated peers. Verify audio, video and input with a real guest separately.
+Run `QSO_SOURCE=/path/to/qso-one-headless python3 -m unittest -v test_headless test_station test_auto_audio test_voice test_wire` with Python 3.11+, aiohttp and cryptography installed. Run `node test_standby.cjs` to check the browser handoff with simulated DOM and WebSockets.
 
 ## Maintainer and contact
 

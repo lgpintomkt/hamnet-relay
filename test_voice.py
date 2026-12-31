@@ -20,7 +20,7 @@ class VoiceTest(AioHTTPTestCase):
         self.addCleanup(folder.cleanup)
         self.store = access.Registry("station.toml.example", Path(folder.name) / "db")
         for key, value in dict(HAMNET_HOST=op.HOST, HAMNET="http://" + op.ADDRESS,
-                               ACCESS=self.store, busy=asyncio.Lock(), bridge=None, voice=None).items():
+                               ACCESS=self.store, busy=asyncio.Lock()).items():
             self.enterContext(patch.object(station, key, value))
 
         @web.middleware
@@ -37,27 +37,14 @@ class VoiceTest(AioHTTPTestCase):
         async with asyncio.timeout(12):
             await self.exercise()
 
-    async def test_video_relay(self):
-        self.enterContext(patch.object(station, "DISPLAY", "balanced"))
-        async with asyncio.timeout(12):
-            await self.exercise(video=True)
-
-    async def exercise(self, video=False):
+    async def exercise(self):
         async def guest(ws, remote):
             self.assertTrue(remote)
-            await station.screen_loop(ws)
-
-        async def cvd(http, sink):
-            async def send(data):
-                await sink.send_json({"signal": {"received": data["type"]}})
-
-            async def read():
-                await asyncio.Future()
-            return send, read
+            self.assertEqual(ws[station.ONBOARDING], "exclude")
+            await ws.send_json({"display": "png"})
+            await ws.receive()
 
         self.enterContext(patch.object(station, "fresh_session", guest))
-        self.enterContext(patch.object(station.android, "prepare"))
-        self.enterContext(patch.object(station, "connect_cvd", cvd))
         server = op.ThreadingHTTPServer(("127.0.0.1", 0), op.Client)
         server.socks = None
         thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
@@ -85,58 +72,6 @@ class VoiceTest(AioHTTPTestCase):
             cookie = {"Cookie": "relay_voice=" + request.cookies["relay_voice"].value}
             state = await client.get("/access", headers=cookie)
             self.assertEqual((await state.json())["status"], "approved")
-            async with self.client.ws_connect("/bridge", headers={"Host": "localhost:9443"},
-                                              origin="http://localhost:9443") as bridge:
-                async with client.ws_connect("/session", headers=cookie, origin=origin) as screen:
-                    await screen.receive_json()
-                    key = (await screen.receive_json())["voice"]
-                    self.assertTrue(key)
-                    start = await bridge.receive_json()
-                    self.assertEqual(start["start"], key)
-                    if video:
-                        self.assertEqual(start["display"], "balanced")
-                        await bridge.send_json({"session": key, "video": True})
-                    await bridge.send_json({"session": key, "signal": {"type": "offer"}})
-                    self.assertEqual((await bridge.receive_json())["signal"]["received"], "offer")
-                    async with client.ws_connect("/voice", origin=origin) as wrong:
-                        await wrong.send_str("wrong")
-                        self.assertEqual((await wrong.receive()).type, WSMsgType.CLOSE)
-                    async with client.ws_connect("/voice", origin=origin) as voice:
-                        await voice.send_str(key)
-                        await bridge.send_json({"session": key, "ready": True})
-                        self.assertEqual(await voice.receive_str(), "ready")
-                        await voice.send_bytes(b"x" * 320)
-                        self.assertEqual(await bridge.receive_bytes(), b"x" * 320)
-                        await bridge.send_bytes(b"z" * 363)  # previous session
-                        await bridge.send_bytes(key.encode() + b"y" * 320)
-                        self.assertEqual(await voice.receive_bytes(), b"y" * 320)
-                        if video:
-                            with patch.object(station.android, "screen_png", return_value=b"PNG") as capture:
-                                jpeg = b"\xff\xd8\xfftest\xff\xd9"
-                                for i in range(3):
-                                    await screen.send_json({"type": "frame"})
-                                    request = await bridge.receive_json()
-                                    self.assertEqual(request["width"], 540)
-                                    token = bytes.fromhex(request["pull"])
-                                    if i:
-                                        await bridge.send_bytes(old + jpeg)
-                                    if i == 0:
-                                        # Audio must keep flowing during an outstanding display request.
-                                        await bridge.send_bytes(key.encode() + b"a" * 320)
-                                        self.assertEqual(await voice.receive_bytes(), b"a" * 320)
-                                    await bridge.send_bytes(token + (jpeg if i < 2 else b""))
-                                    old = token
-                                    if i == 0:
-                                        self.assertEqual(await screen.receive_bytes(), jpeg)
-                                    elif i == 1:
-                                        self.assertTrue((await screen.receive_json())["unchanged"])
-                                    else:
-                                        self.assertEqual(await screen.receive_bytes(), b"PNG")
-                                capture.assert_awaited_once()
-                                self.assertEqual(station.voice.stats["misses"], 1)
-                                self.assertEqual(station.voice.stats["frames"], 2)
-                        await screen.send_json({"type": "stop"})
-                        await voice.receive()
-                        self.assertTrue(voice.closed)
-                        self.assertEqual((await bridge.receive_json())["end"], key)
-                self.assertIsNone(station.voice)
+            async with client.ws_connect("/session?setup=exclude", headers=cookie, origin=origin) as ws:
+                self.assertEqual(await ws.receive_json(), {"display": "png"})
+                await ws.send_json({"type": "stop"})
