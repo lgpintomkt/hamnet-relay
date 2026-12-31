@@ -117,3 +117,9 @@ class AccessTests(AioHTTPTestCase):
             result = await self.client.post("/access/request", headers=headers, json={"callsign": call})
             self.assertEqual(result.status, expected)
         self.assertEqual(self.store.command(["pending"]), "No entries")
+
+    async def test_no_resume_of_previous_operator(self):
+        with patch.object(station, "fresh_session") as start:
+            response = await self.client.get("/resume-session", headers=self.headers)
+            self.assertEqual(response.status, 404)
+            start.assert_not_awaited()

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WebDV · Station administration</title><link rel="stylesheet" href="/office.css"><script defer src="/office.js"></script></head>
+<body>
+<header><div class="wrap bar"><strong><svg width="34" height="32" viewBox="0 0 34 32" aria-hidden="true"><path d="M2 14v4m6-10v16M14 3v26m6-19v12m6-16v20m6-12v4"/></svg>WebDV</strong>
+<span>Station administration</span><small id="station">Local console</small></div></header>
+<main class="wrap">
+<div class="bar"><h1>Operator access</h1><button id="refresh">↻ Refresh</button></div>
+<div id="message" role="status" hidden></div>
+<div class="layout">
+<aside><input type="search" id="search" aria-label="Search browsers" placeholder="Callsign or browser reference">
+<nav><button data-filter="all">All</button><button data-filter="code">Requests</button><button data-filter="deadline">Awaiting reply</button></nav>
+<div id="list"></div></aside>
+<section>
+<div id="empty">Select a browser to manage access.</div>
+<div id="detail" hidden>
+<div class="bar"><h2 id="call"></h2><small id="status"></small></div>
+<div id="ref"></div><p id="expiry"></p>
+<div id="request" hidden><h3>Verify the operator</h3><p>Confirm the callsign and request code directly with the operator before approving.</p>
+<code id="code"></code><div class="actions"><button class="primary" id="approve">Approve</button><button id="reject">Reject</button></div></div>
+<div id="disabled" hidden>Automatic login is disabled. Start the station with remembered browsers and automatic login enabled.</div>
+<div id="workflow" hidden>
+<div class="step"><h3><b>1</b> Send offline enrollment</h3>
+<p>Verify the callsign, browser reference and email address independently. Send the HTML by ordinary Internet email. Never send enrollment files over HAMNET or radio.</p>
+<button class="primary" id="issue">Generate &amp; download HTML</button>
+<div id="issued" hidden><p>Confirm this file’s full SHA-256 with the operator through a separate trusted channel.</p><code id="hash"></code>
+<div class="actions"><button id="copy">Copy SHA-256</button><button id="download">Download again</button></div></div>
+</div>
+<div class="step"><h3><b>2</b> Import encrypted reply</h3>
+<p id="deadline"></p>
+<div id="upload">
+<label>Operator’s .webdv file<input type="file" id="file" accept=".webdv"></label>
+<label>Verified fingerprint<input id="fingerprint" spellcheck="false" autocomplete="off" placeholder="32 hexadecimal characters"></label>
+<p>Ask the operator to read this value from the offline page via a separate trusted channel. Never use the email, file hash, browser reference or authenticator code.</p>
+<button class="primary" id="import">Verify &amp; import</button>
+</div></div>
+</div>
+<button id="remove" class="danger">Remove automatic login</button>
+</div></section>
+</div>
+<footer>WebDV · Local administration only · Stop the console with Ctrl+C in WSL</footer>
+</main></body></html>

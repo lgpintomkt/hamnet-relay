@@ -144,7 +144,8 @@ uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """,
                 # A previous screen may still be visible during a transition.
                 # Never tap it twice or poll an editable form.
                 if (licensed and retries and "EditText" not in xml
-                        and (step or "<hierarchy" not in xml or "<node" not in xml)):
+                        and (step or "<hierarchy" not in xml or "<node" not in xml
+                             or 'clickable="true"' not in xml)):
                     retries -= 1
                     continue
                 break
@@ -205,11 +206,12 @@ def target(node):
     return (x + r) // 2, (y + b) // 2
 
 
-async def form_xml():
-    return await shell("""umask 077
+async def form_xml(*, windows=False):
+    option = "--windows " if windows else ""
+    return await shell(f"""umask 077
 f=$(mktemp /data/local/tmp/relay.XXXXXX) || exit 1
 trap 'rm -f "$f"' EXIT
-uiautomator dump "$f" >/dev/null 2>&1 && cat "$f" """, 6)
+uiautomator dump {option}"$f" >/dev/null 2>&1 && cat "$f" """, 6)
 
 
 async def login_screen():
@@ -222,53 +224,155 @@ async def verify_focus():
         raise Problem("App lost focus")
 
 
+async def wait_form(check, reason, attempts=3):
+    """Retry reads only. Never replay a tap, text input or submission."""
+    for attempt in range(attempts):
+        if attempt:
+            await a.sleep(.45)
+        try:
+            form = await login_screen()
+        except TimeoutError:
+            if attempt + 1 == attempts:
+                raise
+            continue
+        if form and check(form):
+            return form
+    raise Problem(reason)
+
+
 async def sign_in(load, keyboard, notify):
-    form = await login_screen()
-    if not form:
-        # Unknown prompt or different app version. No credentials loaded.
-        raise Problem("Unexpected login screen")
-    await notify("Signing in to QSO One")
-    for index in (0, 1):
+    form = await wait_form(lambda f: True, "Unexpected login screen", 4)
+    for index, name in enumerate(("Email", "Password")):
+        await notify("Entering QSO One " + name.lower())
         field = form[index]
-        if field.get("text", "").strip() not in ("", ("Email", "Password")[index]):
+        if field.get("text", "").strip() not in ("", name):
             raise Problem("Field not empty")
         x, y = target(field)
         await verify_focus()
         await shell(f"input tap {x} {y}", 3)
         await a.sleep(.3)
-        form = await login_screen()
-        if not form or form[index].get("focused") != "true":
-            raise Problem("Wrong field")
+        form = await wait_form(lambda f: f[index].get("focused") == "true",
+                               name + " focus")
+        if form[index].get("text", "").strip() not in ("", name):
+            raise Problem("Field not empty")
+        credentials = load()
+        if index and form[0].get("text") != credentials[0]:
+            raise Problem("Email mismatch")
         await verify_focus()
-        if not await keyboard({"text": load()[index]}):
-            raise Problem("Input unavailable")
+        if not await keyboard({"text": credentials[index]}):
+            raise Problem(name + " input")
         await a.sleep(.25)
         if "mInputShown=true" in await shell("dumpsys input_method | grep mInputShown", 3):
             await verify_focus()
             await shell("input keyevent KEYCODE_BACK", 3)
             await a.sleep(.3)
-        form = await login_screen()
-        if not form or form[0].get("text") != load()[0]:
-            raise Problem("Email mismatch")
+        form = await wait_form(lambda f: f[0].get("text") == credentials[0],
+                               name + " readback")
+        del credentials
     x, y = target(form[2])
     await verify_focus()
     await shell(f"input tap {x} {y}", 3)
     await notify("Waiting for the QSO One login form to close")
-    # Keep display and controls disconnected until two consecutive clean snapshots.
-    # This detects form dismissal, not server-side authentication success.
-    clean = 0
-    for _ in range(5):
-        await a.sleep(.55)
-        tree = ET.fromstring(await form_xml())
-        await verify_focus()
-        nodes = [n for n in tree.iter("node") if n.get("package") == PKG]
-        if (not nodes or any(n.get("password") == "true" or
-                n.get("class", "").endswith("EditText") or
-                (n.get("text") or n.get("content-desc")) in {"Show password", "Sign in to your account"}
-                for n in nodes)):
-            clean = 0
+    await wait_after_submit()
+
+
+def focus_problem(focus):
+    # Never emit raw window titles, package names, labels or XML.
+    if not focus.strip() or "mCurrentFocus=null" in focus:
+        return "Window transition"
+    if re.search(r"\s" + re.escape(PKG) + "/", focus):
+        return None
+    if "permissioncontroller" in focus.lower():
+        return "Permission controller"
+    if "autofill" in focus.lower() or "credential" in focus.lower():
+        return "Credential window"
+    if "com.android.systemui" in focus or "com.android.launcher" in focus:
+        return "System window"
+    return "Other window"
+
+
+GRANT_WINDOW = re.compile(
+    r"\s(?P<pkg>com\.(?:google\.)?android\.permissioncontroller)/"
+    r"(?:com\.(?:google\.)?android\.permissioncontroller)?"
+    r"\.permission\.ui\.GrantPermissionsActivity(?=[}\s]|$)"
+)
+
+
+def permission_foreground(tree):
+    """Only the focused window owns the prompt. Keep other windows for the credential scan."""
+    windows = list(tree.iter("window"))
+    if not windows:
+        return list(tree.iter("node"))
+    focused = [w for w in windows if w.get("focused") == "true"]
+    if len(focused) != 1:
+        return []
+    return focused[0].findall("./hierarchy//node")
+
+
+def permission_owner(nodes, controller):
+    # Permission UI may report the requesting package in accessibility nodes.
+    # This is only used with a verified GrantPermissionsActivity window.
+    trusted = {controller, PKG, "com.android.systemui"}
+    return (any(n.get("package") in (controller, PKG) for n in nodes)
+            and not any(n.get("clickable") == "true" and n.get("package") not in trusted
+                        for n in nodes))
+
+
+async def wait_after_submit():
+    # A window change can occur between a UI dump and dumpsys. Require
+    # matching foreground checks around each of two consecutive clean dumps.
+    check = "dumpsys window | grep mCurrentFocus"
+    previous = None
+    reason = "Sign-in not confirmed"
+    for _ in range(12):
+        await a.sleep(.65)
+        try:
+            focus = await shell(check, 3)
+            grant = GRANT_WINDOW.search(focus)
+            blocked = focus_problem(focus)
+            if blocked and not grant:
+                reason = blocked
+                previous = None
+                continue
+            # A permission dialog can cover another window. Inspect all accessible
+            # windows before handoff, without tapping or choosing a permission.
+            xml = await form_xml(windows=True) if grant else await form_xml()
+            tree = ET.fromstring(xml)
+            nodes = list(tree.iter("node"))
+            if grant:
+                foreground = permission_foreground(tree)
+                if not foreground:
+                    # Some Android builds omit the focused root in --windows.
+                    # Inspect the active UI separately, keeping both scans.
+                    foreground = list(ET.fromstring(await form_xml()).iter("node"))
+                    nodes.extend(foreground)
+            if await shell(check, 3) != focus:
+                reason = "Window transition"
+                previous = None
+                continue
+        except (ET.ParseError, TimeoutError):
+            reason = "Screen unavailable"
+            previous = None
             continue
-        clean += 1
-        if clean == 2:
+        if grant:
+            if not permission_owner(foreground, grant["pkg"]):
+                reason = "Unverified permission window"
+                previous = None
+                continue
+        elif not any(n.get("package") == PKG for n in nodes) or any(
+                n.get("package") != PKG and n.get("clickable") == "true" for n in nodes):
+            reason = "Obscured screen"
+            previous = None
+            continue
+        if any(n.get("password") == "true" or n.get("editable") == "true" or
+               n.get("class", "").endswith("EditText") or
+               (n.get("text") or n.get("content-desc")) in {"Show password", "Sign in to your account"}
+               for n in nodes):
+            reason = "Sign-in not confirmed"
+            previous = None
+            continue
+        if previous == focus:
             return
-    raise Problem("Sign-in not confirmed")
+        previous = focus
+        reason = "Screen unstable"
+    raise Problem(reason)

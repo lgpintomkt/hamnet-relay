@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
 import access
-from android import Problem
+from headless import Problem
 
 ROOT = Path(__file__).parent
 KEY = Path("/app/vault/master")
@@ -165,6 +165,15 @@ def authorize(registry, token, code):
                    (count % 5, now + 300 if count >= 5 else 0, owner))
     # Raise outside transaction so failure counters commit.
     raise Problem("Code invalid or used. Wait for a new code and retry.")
+
+
+def current_revision(registry, token):
+    """Check a live session without decrypting credentials or reusing an OTP."""
+    with registry.transaction() as db:
+        row = db.execute("SELECT record FROM enrollments WHERE owner=?", (access.digest(token),)).fetchone()
+        if row and row["record"]:
+            return hashlib.sha256(row["record"]).digest()
+    return None
 
 
 def credentials(registry, token, revision):

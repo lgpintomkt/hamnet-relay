@@ -212,8 +212,13 @@ window.stationAccess = function (connect) {
       if (!response.ok) throw Error();
       const data = await response.json();
       if (!data.enabled) {
-        main.onclick = connect;
-        intro.textContent = "The station owner must approve each session.";
+        get("setup-options").hidden = false;
+        get("join-mic").hidden = !window.canShareMic?.();
+        syncSetup();
+        main.firstChild.textContent = "Connect ";
+        main.onclick = () => connect(licensed.checked && get("share-mic").checked &&
+          window.canShareMic?.() ? window.prepareMic() : null);
+        intro.textContent = "QSO One is ready. Confirm your licence to connect.";
         return;
       }
       render(data);
@@ -265,7 +270,7 @@ window.stationAccess = function (connect) {
     if (saved && !confirm("Forget this browser and delete its saved QSO One login?")) return;
     if (get("delete-profile")?.hidden === false &&
         !confirm("Forget this browser and delete its saved QSO One backup?")) return;
-    update("forget");
+    return update("forget");
   };
   window.refreshAccess = () => update();
   document.addEventListener("visibilitychange", () => {

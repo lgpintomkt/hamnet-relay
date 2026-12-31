@@ -13,6 +13,8 @@
 *.zip
 *.sock
 *.patch
+*.webdv
+WebDV-*.html
 __pycache__/
 .venv/
 .ruff_cache/

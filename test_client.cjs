@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
 
-function client(origin) {
+function client(origin, sessionStorage) {
+  const window = {sessionStorage, addEventListener() {}};
   const elements = new Map(), sockets = [], timers = [];
   function element(selector) {
     if (!elements.has(selector)) {
@@ -23,16 +24,17 @@ function client(origin) {
     close() { this.closed = true; }
     sent = [];
     readyState = 1;
-    send(data) { this.sent.push(JSON.parse(data)); }
+    send(data) { this.sent.push(this.url.endsWith("/resume-session") && !this.sent.length ? data : JSON.parse(data)); }
   }
+  const document = { querySelector: element, querySelectorAll: () => [], body: element("body") };
   vm.runInNewContext(fs.readFileSync("web/app.js", "utf8"), {
     createImageBitmap: async () => ({width: 360, height: 720, close() {}}),
     location: new URL(origin), navigator: {}, WebSocket,
-    document: { querySelector: element, querySelectorAll: () => [], body: element("body") },
-    window: { addEventListener() {} }, performance, clearInterval() {}, setInterval() {}, setTimeout(fn, ms) { timers.push({fn, ms}); }, clearTimeout() {},
+    document,
+    window, sessionStorage, performance, clearInterval() {}, setInterval() {}, setTimeout(fn, ms) { timers.push({fn, ms}); }, clearTimeout() {},
     fetch: async () => ({ json: async () => ({ approval_required: true, guest_socket: true }) }),
   });
-  return { element, sockets, timers };
+  return { element, sockets, timers, window, document };
 }
 
 test("HTTP visitors initiate a request and see approval before boot", async () => {
@@ -157,4 +159,57 @@ test("HAMNET keyboard forwards layout characters before navigation and handles m
   key("x");
   assert.equal(element("#keyboard-button").hidden, true);
   assert.equal(ws.sent.at(-1).type, "stop");
+});
+
+test("refresh and RF loss reattach without issuing a new session or replaying input", async () => {
+  const values = new Map(), storage = {
+    getItem: k => values.get(k), setItem: (k,v) => values.set(k,v), removeItem: k => values.delete(k),
+  };
+  const host = "http://44.148.209.191";
+  const first = client(host, storage);
+  first.element("#connect").onclick();
+  const ws = first.sockets[0];
+  assert.match(ws.url, /session\?resume=1$/);
+  const display = {data: '{"display":"png","resume":"opaque"}'};
+  ws.onmessage(display);
+  await new Promise(setImmediate);
+  first.window.onpagehide();
+  assert.ok(ws.closed);
+  assert.deepEqual(ws.sent, [{type:"frame"}]);
+  const next = client(host, storage);
+  next.timers.find(t => t.ms === 0).fn();
+  const resumed = next.sockets[0];
+  assert.equal(resumed.url, "ws://44.148.209.191/resume-session");
+  resumed.onopen();
+  assert.deepEqual(resumed.sent, ["opaque"]);
+  resumed.onmessage(display);
+  await new Promise(setImmediate);
+  resumed.onclose();
+  next.timers.find(t => t.ms === 1000).fn();
+  const retry = next.sockets[1];
+  retry.onopen();
+  retry.onmessage(display);
+  await new Promise(setImmediate);
+  next.element("#end").onclick();
+  assert.deepEqual(retry.sent, ["opaque", {type:"frame"}, {type:"stop"}]);
+  assert.equal(values.size, 0);
+});
+
+test("hidden tab pauses frame requests and keeps its display socket", async () => {
+  const values = new Map();
+  const storage = {getItem: k => values.get(k), setItem: (k,v) => values.set(k,v)};
+  const page = client("http://44.148.209.191", storage);
+  page.element("#connect").onclick();
+  const ws = page.sockets[0];
+  ws.onmessage({data: '{"display":"png","resume":"opaque"}'});
+  await new Promise(setImmediate);
+  page.document.hidden = true;
+  await page.document.onvisibilitychange();
+  ws.onmessage({data: '{"unchanged":true}'});
+  await new Promise(setImmediate);
+  assert.deepEqual(ws.sent, [{type:"frame"}, {type:"visibility",hidden:true}]);
+  page.document.hidden = false;
+  await page.document.onvisibilitychange();
+  assert.deepEqual(ws.sent.slice(-2), [{type:"visibility",hidden:false}, {type:"frame"}]);
+  assert.ok(!ws.closed);
 });

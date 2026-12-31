@@ -36,10 +36,52 @@ class Login(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x.args[0]["text"] for x in keyboard.await_args_list], [email, "test!"])
         self.assertEqual(sum("input tap" in x.args[0] for x in shell.await_args_list), 3)
 
+    async def test_slow_form_and_partial_snapshots(self):
+        email = "test@example.invalid"
+        keyboard = AsyncMock(return_value=True)
+        clean = '<hierarchy><node package="com.qsoone.qso_one"/></hierarchy>'
+        with (patch.object(android, "form_xml", side_effect=["", clean, clean]),
+              patch.object(android, "login_screen", side_effect=[
+                None, page(), page(), page(focus=0), page(), page(email),
+                None, page(email, 1), page(email)]),
+              patch.object(android, "shell", return_value=" u0 com.qsoone.qso_one/.MainActivity") as shell,
+              patch.object(android.a, "sleep")):
+            await android.sign_in(lambda: [email, "test!"], keyboard, AsyncMock())
+        self.assertEqual(keyboard.await_count, 2)
+        self.assertEqual(sum("input tap" in x.args[0] for x in shell.await_args_list), 3)
+
+    async def test_focus_transition_after_submission(self):
+        app = " u0 com.qsoone.qso_one/.MainActivity"
+        clean = '<hierarchy><node package="com.qsoone.qso_one"/></hierarchy>'
+        with (patch.object(android, "form_xml", return_value=clean) as dump,
+              patch.object(android, "shell", side_effect=[
+                  app, app, app, "mCurrentFocus=null", app, app, app, app]) as shell,
+              patch.object(android.a, "sleep")):
+            await android.wait_after_submit()
+        self.assertEqual(dump.await_count, 4)
+        self.assertTrue(all(c.args[0].startswith("dumpsys ") for c in shell.await_args_list))
+
+    async def test_blocked_after_submission(self):
+        with (patch.object(android, "form_xml") as dump,
+              patch.object(android, "shell", return_value=" u0 com.android.permissioncontroller/.Foo"),
+              patch.object(android.a, "sleep")):
+            with self.assertRaisesRegex(android.Problem, "Permission controller"):
+                await android.wait_after_submit()
+        dump.assert_not_awaited()
+
+    async def test_overlay_blocks_sharing(self):
+        xml = ('<hierarchy><node package="com.qsoone.qso_one"/>'
+               '<node package="other" clickable="true"/></hierarchy>')
+        with (patch.object(android, "form_xml", return_value=xml),
+              patch.object(android, "shell", return_value=" u0 com.qsoone.qso_one/.MainActivity"),
+              patch.object(android.a, "sleep")):
+            with self.assertRaisesRegex(android.Problem, "Obscured screen"):
+                await android.wait_after_submit()
+
     async def test_unrecognized_form_or_focus(self):
         load = Mock()
         self.assertIsNone(page(secret=False))
-        with (patch.object(android, "login_screen", side_effect=[None, page(), page(focus=1)]),
+        with (patch.object(android, "login_screen", side_effect=[None] * 4 + [page()] + [page(focus=1)] * 3),
               patch.object(android, "shell", return_value=" u0 com.qsoone.qso_one/.MainActivity"),
               patch.object(android.a, "sleep")):
             with self.assertRaises(android.Problem):
@@ -101,16 +143,16 @@ class Storage(unittest.TestCase):
             code = gen.generate(now).decode()
             revision = enrollment.authorize(self.store,token,code)
             self.assertEqual(enrollment.credentials(self.store,token,revision)[1],"test word")
-            with self.assertRaises(android.Problem):
+            with self.assertRaises(station.Problem):
                 enrollment.authorize(self.store,token,code)
             for _ in range(4):
-                with self.assertRaises(android.Problem):
+                with self.assertRaises(station.Problem):
                     enrollment.authorize(self.store,token,"bad")
         with patch("time.time",return_value=now+30):
-            with self.assertRaisesRegex(android.Problem,"locked"):
+            with self.assertRaisesRegex(station.Problem,"locked"):
                 enrollment.authorize(self.store,token,gen.generate(now+30).decode())
         self.store.forget(token)
-        with self.assertRaises(android.Problem):
+        with self.assertRaises(station.Problem):
             enrollment.credentials(self.store,token,revision)
 
 
@@ -152,3 +194,69 @@ class API(test_access.AioHTTPTestCase):
                 self.assertEqual(start.await_args.args[0][station.LOGIN_TOKEN],(token,b"rev"))
             with patch.object(station,"REQUIRE_OTP",True):
                 self.assertEqual((await self.client.get("/session",headers=headers)).status,403)
+
+
+class PermissionHandoff(unittest.IsolatedAsyncioTestCase):
+    focus = ("mCurrentFocus=Window{73144ae u0 com.android.permissioncontroller/"
+             "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}")
+    dialog = '<node package="com.android.permissioncontroller" clickable="true"/>'
+
+    async def test_real_grant_window_hands_off_without_input(self):
+        xml = ('<displays>' + self.dialog + '<node package="com.qsoone.qso_one"/>'
+               '<node package="com.android.systemui" clickable="true"/></displays>')
+        with (patch.object(android, "shell", return_value=self.focus) as shell,
+              patch.object(android, "form_xml", return_value=xml) as dump,
+              patch.object(android.a, "sleep")):
+            await android.wait_after_submit()
+        self.assertEqual(dump.await_count, 2)
+        self.assertTrue(all(c.kwargs == {"windows": True} for c in dump.await_args_list))
+        self.assertTrue(all(c.args[0].startswith("dumpsys ") for c in shell.await_args_list))
+
+    async def test_permission_over_login_stays_private(self):
+        xml = ('<displays>' + self.dialog +
+               '<node package="com.qsoone.qso_one" password="true"/></displays>')
+        with (patch.object(android, "shell", return_value=self.focus),
+              patch.object(android, "form_xml", return_value=xml),
+              patch.object(android.a, "sleep")):
+            with self.assertRaisesRegex(android.Problem, "Sign-in not confirmed"):
+                await android.wait_after_submit()
+
+    async def test_app_and_dialog_do_not_count_as_two_stable_reads(self):
+        app = " u0 com.qsoone.qso_one/.MainActivity"
+        with (patch.object(android, "shell", side_effect=[app, app] + [self.focus]*4),
+              patch.object(android, "form_xml", side_effect=[
+                  '<node package="com.qsoone.qso_one"/>', self.dialog, self.dialog]) as dump,
+              patch.object(android.a, "sleep")):
+            await android.wait_after_submit()
+        self.assertEqual(dump.await_count, 3)
+
+    async def test_real_window_layout(self):
+        def window(focused, nodes):
+            return f'<window focused="{focused}"><hierarchy>{nodes}</hierarchy></window>'
+        other = '<node package="com.android.launcher3" clickable="true"/>'
+        password = '<node package="com.qsoone.qso_one" password="true"/>'
+        for front, back, failure in [
+            (self.dialog, other, None),
+            ('<node package="com.qsoone.qso_one"/>', other, None),
+            (other, self.dialog, "Unverified permission window"),
+            (self.dialog, password + other, "Sign-in not confirmed"),
+        ]:
+            xml = ('<displays><display id="0">' + window("false", back)
+                   + window("true", front) + '</display></displays>')
+            with (self.subTest(front=front, back=back),
+                  patch.object(android, "shell", return_value=self.focus),
+                  patch.object(android, "form_xml", return_value=xml),
+                  patch.object(android.a, "sleep")):
+                if failure:
+                    with self.assertRaisesRegex(android.Problem, failure):
+                        await android.wait_after_submit()
+                else:
+                    await android.wait_after_submit()
+
+    async def test_missing_focus_root_uses_active_dump(self):
+        windows = '<displays><display><window focused="true"/></display></displays>'
+        with (patch.object(android, "shell", return_value=self.focus),
+              patch.object(android, "form_xml", side_effect=[windows, self.dialog] * 2) as dump,
+              patch.object(android.a, "sleep")):
+            await android.wait_after_submit()
+        self.assertEqual(dump.await_count, 4)

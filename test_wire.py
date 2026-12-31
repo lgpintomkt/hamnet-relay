@@ -1,71 +1,86 @@
+"""Run with QSO_SOURCE pointing at a separate Headless 0.9.3 checkout."""
 import asyncio
+import os
+import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+
+from aiohttp.test_utils import TestClient, TestServer
+import headless
 import station
 
 
-class Bridge(unittest.IsolatedAsyncioTestCase):
-    async def test_adb_tap(self):
-        calls = []
+@unittest.skipUnless(os.getenv("QSO_SOURCE"), "Requires Headless source")
+class StreamHandoff(unittest.IsolatedAsyncioTestCase):
+    async def test_two_sessions(self):
+        self.enterContext(patch.dict(sys.modules))
+        for name in ("android", "service", "transport", "bridge", "discovery", "radio", "ptt", "fast_reader", "mic_test"):
+            sys.modules.pop(name, None)
+        with patch.object(sys, "path", [os.environ["QSO_SOURCE"], *sys.path]):
+            import service, bridge, android, transport
+        boots = []
+        touches = []
+        worker = bridge.Worker()
+        worker.socket = AsyncMock()
+        worker.online = lambda: True
 
-        async def socket(r, w):
-            for _ in range(2):
-                size = int(await r.readexactly(4), 16)
-                calls.append((await r.readexactly(size)).decode())
-                w.write(b"OKAY")
-            w.write(
-                b"Physical size: 720x1348\r\n"
-                if calls[-1] == "shell:wm size"
-                else b"RELAY_INPUT_OK\r\n"
-            )
-            await w.drain()
-            w.close()
+        async def manager(reader, writer):
+            boots.append(1)
+            writer.write(b"READY\n")
+            await reader.read()
+            writer.close()
 
-        server = await asyncio.start_server(socket, "127.0.0.1", 0)
-        dial = asyncio.open_connection
-        async with server:
-            with patch.object(
-                asyncio,
-                "open_connection",
-                new=lambda h, p: dial(h, server.sockets[0].getsockname()[1]),
-            ):
-                self.assertTrue(
-                    await station.GuestTouch().perform(
-                        dict(action="tap", u=32768, v=32768)
-                    )
-                )
-                self.assertTrue(await station.navigate("DOWN"))
-            self.assertEqual(calls[::2], ["host:transport:127.0.0.1:6520"] * 3)
-            self.assertEqual(
-                calls[3], "shell:input touchscreen tap 360 674 && echo RELAY_INPUT_OK"
-            )
-            self.assertEqual(
-                calls[5],
-                "shell:input dpad keyevent KEYCODE_DPAD_DOWN && echo RELAY_INPUT_OK",
-            )
+        async def voice(stream):
+            stream.ready = True
+            while True:
+                if stream.client:
+                    await stream.queue.put(bytes(320))
+                await asyncio.sleep(.04)
 
-    async def test_binary_screencap(self):
-        image = (station.ROOT / "192.png").read_bytes()
-        calls = []
+        async def touch(_, data):
+            touches.append(data["action"])
+            return True
 
-        async def adb(r, w):
-            for _ in range(2):
-                size = int(await r.readexactly(4), 16)
-                calls.append((await r.readexactly(size)).decode())
-                w.write(b"OKAY")
-            w.write(image)
-            await w.drain()
-            w.close()
-
-        server = await asyncio.start_server(adb, "127.0.0.1", 0)
-        dial = asyncio.open_connection
-        async with server:
-            with patch.object(asyncio, "open_connection",
-                              new=lambda h, p: dial(h, server.sockets[0].getsockname()[1])):
-                self.assertEqual(await station.android.screen_png(), image)
-        self.assertEqual(calls, ["host:transport:127.0.0.1:6520", "exec:screencap -p"])
-
-    async def test_truncated_frame(self):
-        with patch.object(station.android, "_adb", return_value=b"not a PNG"):
-            with self.assertRaises(station.Problem):
-                await station.android.screen_png()
+        manager_server = await asyncio.start_server(manager, "127.0.0.1", 0)
+        self.addCleanup(manager_server.close)
+        self.enterContext(patch("asyncio.open_unix_connection",
+            lambda _: asyncio.open_connection(*manager_server.sockets[0].getsockname())))
+        self.enterContext(patch("service.Path.is_socket", return_value=True))
+        self.enterContext(patch.object(bridge.Voice, "run", voice))
+        self.enterContext(patch.object(transport.GuestTouch, "perform", touch))
+        for name in ("shell", "verify_licence_prompt", "grant_microphone", "prepare", "advance_setup"):
+            self.enterContext(patch.object(android, name))
+        self.enterContext(patch.object(android, "screen_png", return_value=b"frame"))
+        token = "z"*40
+        server = await self.enterAsyncContext(TestServer(service.build(token, worker=worker, prewarm=True)))
+        gateway = headless.Gateway(str(server.make_url("/")), token, "balanced")
+        self.enterContext(patch.object(station, "HEADLESS", gateway))
+        self.enterContext(patch.object(station, "busy", asyncio.Lock()))
+        client = await self.enterAsyncContext(TestClient(TestServer(station.build())))
+        opts = dict(headers={"Host": "localhost:9443"}, origin="http://localhost:9443")
+        async with asyncio.timeout(10):
+            for count in (1, 2):
+                while await gateway.availability() != "ready":
+                    await asyncio.sleep(.02)
+                self.assertEqual(len(boots), count)
+                async with client.ws_connect("/session?setup=exclude", **opts) as screen:
+                    while True:
+                        msg = await screen.receive_json()
+                        self.assertNotIn("error", msg)
+                        if "voice" in msg:
+                            break
+                    async with client.ws_connect("/voice", **opts) as audio:
+                        await audio.send_str(msg["voice"])
+                        self.assertEqual(await audio.receive_str(), "ready")
+                        self.assertEqual(await audio.receive_bytes(), bytes(320))
+                        await audio.send_bytes(bytes(320))
+                        await screen.send_json({"type": "frame"})
+                        self.assertEqual(await screen.receive_bytes(), b"frame")
+                        for action in ("tap", "down", "up"):
+                            await screen.send_json(dict(type="pointer", action=action, u=1, v=1))
+                            self.assertTrue((await screen.receive_json())["pointerOK"])
+                        self.assertEqual(len(boots), count)
+                        await screen.send_json({"type":"stop"})
+                        await screen.receive()
+        self.assertEqual(touches, ["tap", "down", "up"]*2)
+        self.assertEqual(worker.socket.send_bytes.await_count, 2)
