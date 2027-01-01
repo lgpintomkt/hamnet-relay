@@ -93,3 +93,15 @@ confirmed hangup the gateway returns to the network menu, holding the
 station lock. Feed digits through call.digit until connecting or closed
 and return from menu. The SDK keeps the lease and audio stream until
 the caller exits. Cancel the runner on SIP loss or timeout.
+
+## Listen to a simulated call
+
+With FFmpeg including the flite filter and the existing Python dependencies,
+run `python3 -m voip.audio_demo hamnet-ivr-demo.wav` in a development checkout.
+This renders the English catalog with Flite, runs both native and external
+dummy callers, then saves the native caller's mix as mono 8 kHz PCM after a
+G.711 mu-law round trip. The recording includes synthetic test digits.
+The test decodes aligned bursts, so it does not exercise RTP event timing,
+live tone detection or packet loss. It simulates station acknowledgements,
+including the PTT cue. No microphone, SIP account, Android guest or radio is used.
+The interactive demo's eSpeak NG voice is a separate playback path.

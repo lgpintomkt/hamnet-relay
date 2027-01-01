@@ -31,6 +31,7 @@ def main():
         if args.speak:
             subprocess.run(["espeak-ng", "-v", "pt-pt" if args.lang == "pt" else "en", text], check=True)
 
+    say("welcome")
     say(call.phase)
     while call.phase != "closed":
         try:
@@ -48,7 +49,7 @@ def main():
             elif event == "pressing":
                 event = call.pressed()
             elif event == "releasing":
-                event = call.released()
+                event = "released" if call.released() == "receiving" else "closed"
             elif event == "connecting":
                 say(event)
                 event = call.connected(call.group)
