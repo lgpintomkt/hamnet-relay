@@ -2,11 +2,13 @@
 import argparse
 from array import array
 import math
+import shutil
 import subprocess
 import sys
 import wave
 
 from voip.ivr import Call
+from voip.speech import add_options, speak
 from voip.routes import demo_routes
 from voip.prompts import LINES, phrase
 
@@ -21,10 +23,9 @@ def ffmpeg(*args, data=None):
     return subprocess.run(cmd, input=data, stdout=subprocess.PIPE, check=True).stdout
 
 
-def speech(event):
-    # Only use the fixed English catalog. The caller cannot supply filter text.
-    text = phrase(event, "en")
-    pcm = ffmpeg("-f", "lavfi", "-i", f"flite=text='{text}':voice=slt")
+def speech(event, lang, wpm):
+    wav = speak(phrase(event, lang), lang, wpm, wav=True)
+    pcm = ffmpeg("-f", "wav", "-i", "-", data=wav)
     if len(pcm) < 1600 or not any(pcm):
         raise RuntimeError("Missing speech for " + event)
     return pcm
@@ -80,7 +81,7 @@ def simulate(catalog, external=False):
 
     def say(event):
         output.extend(catalog[event])
-        pause(350)
+        pause(500)
 
     def dial(keys, expected):
         for key in keys:
@@ -134,9 +135,13 @@ def simulate(catalog, external=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output")
+    add_options(parser)
     args = parser.parse_args()
-    catalog = {name: speech(name) for name in LINES}
-    print(len(catalog), "English prompts rendered")
+    for binary in ("espeak-ng", "ffmpeg"):
+        if not shutil.which(binary):
+            parser.error(f"Install {binary} to render the simulated call")
+    catalog = {name: speech(name, args.lang, args.wpm) for name in LINES}
+    print(len(catalog), args.lang, "prompts rendered at", args.wpm, "WPM")
     simulate(catalog, external=True)
     recording = simulate(catalog)
     with wave.open(args.output, "wb") as out:

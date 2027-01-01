@@ -115,12 +115,25 @@ the caller exits. Cancel the runner on SIP loss or timeout.
 
 ## Listen to a simulated call
 
-With FFmpeg including the flite filter and the existing Python dependencies,
-run `python3 -m voip.audio_demo hamnet-ivr-demo.wav` in a development checkout.
-This renders the English catalog with Flite, runs both native and external
+Both demos use [eSpeak NG](https://github.com/espeak-ng/espeak-ng) at 135
+words per minute by default. Choose British English (`--lang en`) or
+European Portuguese (`--lang pt`). Use `--wpm 120` for a slower voice.
+The recording adds half a second after each prompt. The keypad and PTT timers
+still run at normal speed.
+
+In a Debian or Ubuntu development checkout with the Python dependencies installed, run
+
+```bash
+sudo apt install espeak-ng ffmpeg
+python3 -m voip.audio_demo hamnet-ivr-demo.wav
+python3 -m voip.audio_demo --lang pt hamnet-ivr-pt.wav
+python3 -m voip.demo --speak --wpm 120
+```
+
+The recording command renders the chosen catalog offline, runs both native and external
 dummy callers, then saves the native caller's mix as mono 8 kHz PCM after a
 G.711 mu-law round trip. The recording includes synthetic test digits and a switch from DMR to EchoLink.
 The test decodes aligned bursts, so it does not exercise RTP event timing,
 live tone detection or packet loss. It simulates station acknowledgements,
 including the PTT cue. No microphone, SIP account, Android guest or radio is used.
-The interactive demo's eSpeak NG voice is a separate playback path.
+FFmpeg converts the recorded audio to telephone format. Interactive playback only needs eSpeak NG.

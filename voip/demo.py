@@ -1,17 +1,17 @@
 """Local keypad simulator with a dummy identity. No SIP, station or microphone."""
 import argparse
 import shutil
-import subprocess
 
 from voip.ivr import Call
 from voip.routes import demo_routes
 from voip.prompts import phrase
+from voip.speech import add_options, speak
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--external", action="store_true")
-    parser.add_argument("--lang", choices=["en", "pt"], default="en")
+    add_options(parser)
     parser.add_argument("--speak", action="store_true", help="Use installed espeak-ng")
     args = parser.parse_args()
     if args.speak and not shutil.which("espeak-ng"):
@@ -31,7 +31,7 @@ def main():
         if event in ("network", "provider", "more"):
             print(phrase(event + "_help", args.lang))
         if args.speak:
-            subprocess.run(["espeak-ng", "-v", "pt-pt" if args.lang == "pt" else "en", text], check=True)
+            speak(text, args.lang, args.wpm)
 
     say("welcome")
     say(call.phase)

@@ -27,6 +27,18 @@ def dial(call, digits):
     return result
 
 
+class Speech(unittest.TestCase):
+    @patch("voip.speech.subprocess.run")
+    def test_voice_and_speed(self, run):
+        from voip import speech
+        for lang, voice, wav in (("pt", "pt-pt", True), ("en", "en-gb", False)):
+            speech.speak("Opções", lang, speech.DEFAULT_WPM, wav=wav)
+            args = run.call_args.args[0]
+            self.assertEqual(args[:5], ["espeak-ng", "-v", voice, "-s", "135"])
+            self.assertEqual("--stdout" in args, wav)
+            self.assertEqual(run.call_args.kwargs["input"], "Opções".encode())
+
+
 class Menu(unittest.TestCase):
     def setUp(self):
         self.now = 100
