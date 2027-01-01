@@ -28,6 +28,14 @@ def dial(call, digits):
 
 
 class Speech(unittest.TestCase):
+    def test_waiting_click_cadence(self):
+        from voip.audio_demo import RATE, waiting_second
+        second = waiting_second()
+        self.assertEqual(len(second), RATE * 2)
+        self.assertTrue(any(second[:640]))
+        self.assertFalse(any(second[640:]))
+
+
     def test_piper_options(self):
         import argparse
         from voip import speech

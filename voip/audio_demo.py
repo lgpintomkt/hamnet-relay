@@ -43,6 +43,20 @@ def tone(*frequencies):
     return signal.tobytes()
 
 
+def waiting_second():
+    """One soft click per second of caller-only connection wait, 8 kHz PCM."""
+    pcm = array("h", [0]) * RATE
+    # Short damped impulse with a rounded attack, well below keypad level.
+    for i in range(RATE // 25):
+        t = i / RATE
+        attack = 1 - math.exp(-t / .0007)
+        sound = math.sin(math.tau * 960 * t) + .42 * math.sin(math.tau * 2250 * t)
+        pcm[i] = round(4400 * attack * math.exp(-t / .005) * sound)
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    return pcm.tobytes()
+
+
 def detect(pcm):
     # Fixed 100 ms aligned test bursts only. Not a live DTMF receiver.
     values = array("h")
@@ -82,6 +96,9 @@ def simulate(catalog, external=False):
     def say(event):
         output.extend(catalog[event])
         pause(500)
+        if event == "connecting":
+            # Simulate six seconds of station setup without sleeping.
+            output.extend(waiting_second() * 6)
 
     def dial(keys, expected):
         for key in keys:
