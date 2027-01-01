@@ -30,12 +30,53 @@ if ip.ip_address(sys.argv[1]) not in ip.ip_network("44.128.0.0/10"):
     fi
     export HAMNET_ORIGIN="http://$ip"
     export COMPOSE_FILE="$COMPOSE_FILE:deploy/hamnet.yaml"
+    phone=$(python3 -B -c 'from voip.settings import settings
+cfg = settings("station.toml")
+if cfg:
+    print(cfg["language"])
+    print(cfg["password_file"])')
+    if [[ -n $phone ]]; then
+        export PHONE_LANG="${phone%%$'\n'*}"
+        export PHONE_PASSWORD_FILE="${phone#*$'\n'}"
+        export HEADLESS_SDK="${HEADLESS_SDK:-${operator_home:-$HOME}/hamnet-station/qso-headless-0.9.0.zip}"
+        [[ -s $PHONE_PASSWORD_FILE && -f $PHONE_PASSWORD_FILE ]] || { echo "Check voip.password_file" >&2; exit 1; }
+        python3 -I -c 'import sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as sdk:
+    if b"next_route" not in sdk.read("qso_headless/network_client.py"):
+        sys.exit("Build the multi-network Headless SDK first")' "$HEADLESS_SDK"
+        export COMPOSE_FILE="$COMPOSE_FILE:deploy/voip.yaml"
+    fi
     set -- start
 fi
 case "${1:-}" in
   start)
     export RELAY_WSL_STACK=1
     exec bash start.sh
+    ;;
+  voip-test)
+    lang=${2:-en}
+    [[ $lang == en || $lang == pt ]] || { echo "Use en or pt"; exit 1; }
+    docker build --target phone_test --build-arg LANGUAGE="$lang" -t relay-phone-test:local .
+    exec docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,size=8m \
+        --cap-drop ALL --security-opt no-new-privileges:true relay-phone-test:local
+    ;;
+  voip-logs)
+    export COMPOSE_FILE="$COMPOSE_FILE:deploy/voip.yaml"
+    exec docker compose logs --tail=80 sip
+    ;;
+  voip-password)
+    install -d -m 0750 -g 10001 /etc/hamnet-relay/voip
+    read -rs -p "SIP password: " password
+    printf '\n'
+    [[ -n $password ]] || exit 1
+    temp=$(mktemp /etc/hamnet-relay/voip/.password.XXXXXX)
+    trap 'rm -f "$temp"' EXIT
+    printf '%s' "$password" >"$temp"
+    unset password
+    chgrp 10001 "$temp"
+    chmod 0640 "$temp"
+    mv "$temp" /etc/hamnet-relay/voip/password
+    echo "SIP password saved. Recreate the SIP container after changing it."
     ;;
   mail-test)
     exec docker compose --profile notifications exec -T alerts python3 /alerts.py test
@@ -77,7 +118,8 @@ case "${1:-}" in
     exec docker compose exec -T backend python station.py "$@"
     ;;
   stop)
+    export COMPOSE_FILE="$COMPOSE_FILE:deploy/voip.yaml"
     docker compose --profile notifications down
     ;;
-  *) echo "Use sudo bash wsl.sh start, hamnet IP [hostname], mail-test, mail-login, mail-logs, pending, users, approve CODE [duration], reject CODE, extend CALL duration, revoke CALL or stop" >&2; exit 2 ;;
+  *) echo "Use sudo bash wsl.sh start, hamnet IP [hostname], voip-test [en|pt], voip-password, voip-logs, mail-test, mail-login, mail-logs, pending, users, approve CODE [duration], reject CODE, extend CALL duration, revoke CALL or stop" >&2; exit 2 ;;
 esac

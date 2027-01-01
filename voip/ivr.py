@@ -150,7 +150,14 @@ class Call:
                             for r in self.routes):
                 self.network = name
                 self.provider = None
-                return self._enter("provider" if name == "dmr" else "destination")
+                if name == "dmr":
+                    providers = {r.get("provider") for r in self.routes
+                                 if r.get("network") == "dmr" and r.get("ptt") is True
+                                 and r.get("destination") == "visible_group"}
+                    if providers != {"brandmeister"}:
+                        return self._enter("provider") if providers else "unsupported"
+                    self.provider = "brandmeister"
+                return self._enter("destination")
             return "unsupported"
         if self.phase in ("provider", "more"):
             first = self.phase == "provider"

@@ -201,14 +201,24 @@ def authorize_phone(registry, identifier, code):
     return _verify(registry, None, code, telephone_id=identifier)
 
 
-def phone_credentials(registry, identifier, revision):
+def _phone_record(registry, identifier, revision):
     with registry.transaction() as db:
         owner = _phone_owner(db, identifier)
         row = db.execute("SELECT record FROM enrollments WHERE owner=?", (owner,)).fetchone()
         if (not registry.voip_number or not registry.remember or not row or not row["record"]
                 or hashlib.sha256(row["record"]).digest() != revision):
             raise Problem("Enrollment changed")
-        return json.loads(unseal(row["record"], "login:", owner))[:2]
+        return owner, row["record"]
+
+
+def check_phone(registry, identifier, revision):
+    """Check linked approval and expiry without decrypting credentials."""
+    _phone_record(registry, identifier, revision)
+
+
+def phone_credentials(registry, identifier, revision):
+    owner, record = _phone_record(registry, identifier, revision)
+    return json.loads(unseal(record, "login:", owner))[:2]
 
 
 def _verify(registry, token, code, *, telephone_id):

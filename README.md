@@ -8,6 +8,16 @@
 
 The goal is to let an operator reach the station over HAMNET RF while the server provides QSO One's Internet connection. The operator manages WireGuard and routing outside Relay. This is the first ever **WebDV** system. It was built around **QSO One** today with the architecture to support additional platforms in the future.
 
+## VoIP DV Gateway preview
+
+Enable `[voip]` in `station.toml` to accept incoming HAMNET SIP calls on
+a dedicated extension. Approved operators link their authenticator in
+**Telephone access**, choose a network by keypad and share the same
+single-user station as browser operators. The gateway requires the
+multi-network Headless feature build. It is off by default.
+
+[Station setup, isolated test and rollback](docs/voip-release.md) · [Telephone keypad guide](docs/voip-gateway.md#network-keys)
+
 ## What is WebDV?
 
 We use the term **WebDV** (Web-based Digital Voice) to describe a way of operating an amateur radio digital voice station remotely. The station runs the digital voice software. The operator uses a browser to listen, speak and control it. This functions as the digital counterpart to WebSDR, differing in that it enables remote control of a digital station rather than an analog station managed via digital software.

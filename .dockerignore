@@ -11,3 +11,4 @@
 !headless.py
 !voip
 !voip/*.py
+!voip/requirements.txt

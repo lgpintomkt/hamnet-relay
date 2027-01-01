@@ -106,7 +106,7 @@ class Menu(unittest.TestCase):
 
     def connected(self):
         self.assertEqual(self.call.phase, "code")
-        self.assertEqual(dial(self.call, "001234111268401#"), "connecting")
+        self.assertEqual(dial(self.call, "00123411268401#"), "connecting")
         self.assertTrue(self.call.private)
         self.assertEqual(self.call.connected(268401), "receiving")
 
@@ -189,7 +189,7 @@ class Phone(AioHTTPTestCase):
         self.enroll()
         enrollment.telephone(self.store, self.token, True)
         call = gateway.incoming(self.store, dict(radio_routes=ROUTES), trusted_number=ID)
-        self.assertEqual(dial(call, self.code+"1119#"), "connecting")
+        self.assertEqual(dial(call, self.code+"119#"), "connecting")
         busy = asyncio.Lock()
 
         async def serve(**kwargs):
@@ -204,7 +204,7 @@ class Phone(AioHTTPTestCase):
         self.assertEqual(await gateway.connect(call, self.store, busy, serve, media), "network")
         self.assertFalse(busy.locked())
         async with busy:
-            dial(call, "119#")
+            dial(call, "19#")
             self.assertEqual(await gateway.connect(call, self.store, busy, AsyncMock(), media), "STATION_BUSY")
 
 
@@ -212,13 +212,13 @@ class NetworkCalls(unittest.IsolatedAsyncioTestCase):
     async def test_static_menu(self):
         from voip.routes import demo_routes, KEYS, PROVIDERS, MORE
         for key, name in KEYS.items():
-            call = Call(self.verify_demo, demo_routes(), trusted_number=ID)
+            call = Call(self.verify_demo, demo_routes(all_providers=True), trusted_number=ID)
             self.assertEqual(dial(call, "1234561#"), "network_help")
             self.assertEqual(call.digit(key), "provider" if name == "dmr" else "destination")
             self.assertEqual(call.network, name)
         for prefix, choices in (("", PROVIDERS), ("0", MORE)):
             for key, provider in choices.items():
-                call = Call(self.verify_demo, demo_routes(), trusted_number=ID)
+                call = Call(self.verify_demo, demo_routes(all_providers=True), trusted_number=ID)
                 self.assertEqual(dial(call, "12345611"+prefix+"#"),
                                  "more_help" if prefix else "provider_help")
                 self.assertEqual(dial(call, key+"9#"), "connecting")
@@ -228,9 +228,10 @@ class NetworkCalls(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await gateway.connect(call, None, asyncio.Lock(), serve, None), "unsupported")
                     serve.assert_not_called()
         call = Call(self.verify_demo, ROUTES, trusted_number=ID)
-        self.assertEqual(dial(call, "1234561103"), "unsupported")
-        self.assertIsNone(call.provider)
-        self.assertEqual(dial(call, "**"), "network")
+        self.assertEqual(dial(call, "12345611"), "destination")
+        self.assertEqual(call.provider, "brandmeister")
+        self.assertEqual(dial(call, "03#"), "connecting")
+        self.assertEqual(call.group, 3)
 
     @staticmethod
     def verify_demo(*args):
@@ -243,7 +244,7 @@ class NetworkCalls(unittest.IsolatedAsyncioTestCase):
             with self.subTest(network=network):
                 routes = ROUTES + [dict(network=network, ptt=True)]
                 call = Call(lambda *_: b"ok", routes, trusted_number=ID, destinations=names)
-                self.assertEqual(dial(call, "1234561"+key+("1" if key=="1" else "")+"42#"), "connecting")
+                self.assertEqual(dial(call, "1234561"+key+"42#"), "connecting")
                 expected = names.get(network, {}).get("42", "42")
                 async def serve(**kw):
                     if network == "dmr":
@@ -277,7 +278,7 @@ class NetworkCalls(unittest.IsolatedAsyncioTestCase):
     async def test_switch_without_release(self):
         routes = ROUTES + [dict(network="echolink", ptt=True)]
         call = Call(lambda *_: b"ok", routes, trusted_number=ID)
-        dial(call, "1234561119#")
+        dial(call, "123456119#")
         busy = asyncio.Lock()
 
         async def menu(call):

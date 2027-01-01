@@ -31,3 +31,4 @@ compose.override.yaml
 # Local IVR demo voices and recordings
 /voices/
 /*.wav
+/prompts/

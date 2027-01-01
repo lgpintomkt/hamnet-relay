@@ -7,9 +7,11 @@ LINES = {
     "retry": ("Please try again.", "Tente novamente."),
     "consent": ("Only licensed radio amateurs may connect. Press one to exclude your call sign and account from diagnostics, or two to include them.",
                 "Se tem licença, prima um para excluir os seus dados do diagnóstico ou dois para incluir o indicativo e a conta. Caso contrário, desligue."),
-    "network": ("Choose a network. Hash for options.", "Escolha a rede. Cardinal para ouvir as opções."),
-    "network_help": ("One D M R. Two EchoLink. Three AllStarLink. Four Y S F. Five D Star. Six M seventeen. Seven P twenty five. Eight N X D N. Nine I A X Direct. Zero Beacon. Star I R L P if available.",
-                "Um D M R. Dois EchoLink. Três AllStarLink. Quatro Y S F. Cinco D Star. Seis M dezassete. Sete P vinte e cinco. Oito N X D N. Nove I A X Direct. Zero Beacon. Asterisco I R L P se disponível."),
+    "network": ("Choose a network.", "Escolha a rede."),
+    "talkgroup": ("Enter the talk group number followed by hash.", "Marque o número do grupo seguido de cardinal."),
+    "blocked": ("Transmit unavailable. Listening.", "Transmissão indisponível. Em escuta."),
+    "network_help": ("One D M R. Two Echo Link. Three All Star Link. Four Y S F. Five D Star. Six M seventeen. Seven P twenty five. Eight N X D N. Nine I A X Direct. Zero Beacon. Star I R L P if available.",
+                "Um D M R. Dois Echo Link. Três All Star Link. Quatro Y S F. Cinco D Star. Seis M dezassete. Sete P vinte e cinco. Oito N X D N. Nove I A X Direct. Zero Beacon. Asterisco I R L P se disponível."),
     "provider": ("Choose a D M R provider. Hash for options.", "Escolha o servidor D M R. Cardinal para ouvir as opções."),
     "more": ("More providers. Hash for options.", "Mais servidores. Cardinal para ouvir as opções."),
     "provider_help": ("One Brand Meister. Two T G I F. Three Ham Things. Four System X. Five Am Comm. Six V K D M R. Seven D M R Plus. Eight A D N Systems. Nine B C Turbo Next Gen. Zero for more. Star to go back.",
@@ -37,4 +39,6 @@ LINES = {
 
 
 def phrase(event, lang):
-    return LINES.get(event, LINES["unavailable"])[int(lang == "pt")]
+    index = int(lang == "pt")
+    text = LINES.get(event, LINES["unavailable"])[index]
+    return text + " " + LINES["network_help"][index] if event == "network" else text

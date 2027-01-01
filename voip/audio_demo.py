@@ -109,7 +109,7 @@ def simulate(catalog, external=False):
             pause(100)
             event = call.digit(detect(keypad[index*1600:(index+1)*1600]))
             if event and event in catalog:
-                say(event)
+                say("talkgroup" if event == "destination" and call.network == "dmr" else event)
         if event != expected:
             raise RuntimeError(f"Expected {expected}, got {event}")
 
@@ -119,7 +119,6 @@ def simulate(catalog, external=False):
         dial("237370235232#", "code")
     dial("123456", "consent")
     dial("1", "network")
-    dial("1", "provider")
     dial("1", "destination")
     dial("268401#", "connecting")
     say(call.connected(268401))

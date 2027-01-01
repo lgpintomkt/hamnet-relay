@@ -37,7 +37,7 @@ async function setup({checked = true, status = "approved", delayed, deny} = {}) 
     return stream;
   }}};
   const ctx = vm.createContext({window, document, navigator, AudioContext: window.AudioContext,
-    location: new URL("http://cr7cke-2.wg.hamnet.cloud"), performance,
+    AbortSignal, location: new URL("http://cr7cke-2.wg.hamnet.cloud"), performance,
     WebSocket: class {
       constructor() { sockets.push(this); }
       send() {} close() {}
@@ -45,11 +45,12 @@ async function setup({checked = true, status = "approved", delayed, deny} = {}) 
     createImageBitmap: async () => ({width: 360, height: 720, close(){}}),
     setInterval(){}, setTimeout(){}, clearTimeout(){},
     fetch: async url => ({ok:true, json: async () => url === "/health" ?
-      {approval_required: true} : {enabled:true, status, station:{name:"Relay"}}}),
+      {approval_required: true, standby:"ready"} : {enabled:true, status, station:{name:"Relay"}}}),
   });
   for (const name of ["access","voice","app"])
     vm.runInContext(fs.readFileSync("web/" + name + ".js","utf8"),ctx);
   await tick();
+  node("licensed").checked = true;
   return {node, sockets, track, calls, grant: () => grant(), setStatus: v => status = v,
     hide() {
       document.hidden = true;

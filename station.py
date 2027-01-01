@@ -310,6 +310,12 @@ async def health(req):
 
 def build():
     app = web.Application(middlewares=[protect])
+    if os.getenv("RELAY_TELEPHONE") == "1":
+        if not (AUTO_LOGIN and ACCESS and ACCESS.voip_number and ACCESS.remember):
+            raise RuntimeError("Enable telephone enrollment before starting SIP")
+        from voip.runtime import lifecycle
+        app.cleanup_ctx.append(lifecycle(ACCESS, busy, os.environ["HEADLESS_URL"].rstrip("/"),
+                                         os.environ["HEADLESS_TOKEN"]))
     app.router.add_get("/", index)
     app.router.add_get("/status", status)
     app.router.add_get("/health", health)

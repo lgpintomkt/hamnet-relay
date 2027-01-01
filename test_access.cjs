@@ -16,7 +16,10 @@ test("contact choices, pending reload, approval and explicit connect", async () 
   };
   const window = {};
   let status = "new", starts = 0, poll, automatic = false;
+  let linked = false;
   async function fetch(url, options) {
+    if (url === "/access/link-phone") linked = true;
+    if (url === "/access/unlink-phone") linked = false;
     if (url === "/access/request") {
       assert.equal(JSON.parse(options.body).callsign, "CT1ABC");
       status = "pending";
@@ -25,6 +28,8 @@ test("contact choices, pending reload, approval and explicit connect", async () 
     return { ok: true, json: async () => ({
       enabled: true, automatic_alerts: automatic, status, callsign: "CT1ABC", expires: 2000000000,
       code: status === "pending" ? "00123456" : null,
+      telephone: status === "approved" ? {number:"012345", id:"test-id", linked} : null,
+      hasLogin: status === "approved",
       station: { name: "CR7CKE-2", operator: "CR7CKE" },
       contact: {
         echolink: {callsign: "CQ0USE"},
@@ -36,7 +41,7 @@ test("contact choices, pending reload, approval and explicit connect", async () 
     }) };
   }
   vm.runInNewContext(fs.readFileSync("web/access.js", "utf8"), {
-    document, window, fetch, setTimeout(fn) { poll = fn; }, clearTimeout() {},
+    document, window, fetch, confirm: () => true, setTimeout(fn) { poll = fn; }, clearTimeout() {},
   });
   window.stationAccess(() => starts++);
   await new Promise(setImmediate);
@@ -53,6 +58,12 @@ test("contact choices, pending reload, approval and explicit connect", async () 
   assert.equal(elements.contacts.children, children);
   status = "approved";
   await poll();
+  assert.equal(elements.telephone.hidden, false);
+  assert.equal(elements["phone-number"].textContent, "012345");
+  await elements["phone-action"].onclick();
+  assert.equal(linked, true);
+  await elements["phone-action"].onclick();
+  assert.equal(linked, false);
   assert.equal(starts, 0);
   assert.equal(elements.contacts.hidden, true);
   await elements.connect.onclick();

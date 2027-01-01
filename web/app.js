@@ -314,6 +314,7 @@ function startSignal(s, code) {
           return;
         }
         const m = JSON.parse(e.data);
+        if (m.display === "png" && !m.voice) throw Error("Station audio bridge unavailable.");
         if (m.display === "png" && m.voice) {
           s.frames = true;
           window.startVoice(s, m.voice);

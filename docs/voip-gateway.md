@@ -1,8 +1,7 @@
-# Telephone gateway development preview
+# VoIP DV Gateway
 
-This branch implements the keypad controller, enrollment binding and a local
-simulator. It does not register with a PBX or route live audio yet. Leave
-`[voip].enabled = false` on the live station.
+Start with the [release candidate guide](voip-release.md) for SIP setup,
+the Docker loopback test, phone enrollment and rollback.
 
 ## Try a simulated call
 
@@ -22,8 +21,7 @@ A native call starts with the test code.
 | --- | --- |
 | 123456 | Dummy authenticator code for this demo only |
 | 1 | Confirm licensed operation and exclude account details from diagnostics |
-| 1 | DMR |
-| 1 | BrandMeister |
+| 1 | DMR on BrandMeister |
 | 268401# | Select a simulated group |
 | *99 | Simulate PTT |
 | # | Return to listening |
@@ -33,8 +31,7 @@ A native call starts with the test code.
 For real timing, *9 requests a group-bound preflight. Wait for readiness
 before the last 9. Early digits are discarded. Hash cancels preparation
 or requests release. Only an acknowledged press starts the transmit timer.
-A future transport must poll tick independently, discard duplicate RTP events,
-cancel media on hangup, and never send IVR prompts or keypad tones to radio.
+The SIP adapter accepts RFC 4733 events. A separate caller audio path keeps prompts out of the radio uplink.
 
 ## Enrollment and interfaces
 
@@ -45,12 +42,10 @@ or unlink its callsign. One linked enrollment per callsign shares the browser
 TOTP replay counter and lockout. Expiry, deletion or replacement removes
 the link. No new public telephone authentication endpoint is exposed.
 
-The Relay-side runner expects the station's shared busy lock, the matching
-Headless SDK via `voip.gateway.bind_sdk(base, token)`, and a media
-callback. Only pass trusted_number from an authenticated native PBX route.
-Pass no number on external trunks. Never log DTMF. Use the private SIP
-password file on the telephony service only. The SIP settings in the
-example are reserved for the upcoming adapter.
+The SIP service forwards caller ID, digits and 8 kHz mono PCM over a
+private Unix socket. Relay owns the station lock, API token, authenticator
+and login vault. Each verified connection uses a separate PTT gesture
+socket. A lost phone connection cancels the station session.
 
 ## Network keys
 
@@ -63,23 +58,12 @@ to infer a user's saved networks from the first registration prompt.
 Headless can defer an optional registration once on selection. A persistent
 setup request or required login needs attention in the web app.
 
-Only DMR has a provider step. The simulator accepts all of these keys.
-Live DMR dispatch currently supports only 1 for BrandMeister.
-
-| Key | DMR provider | Key | DMR provider |
-| --- | --- | --- | --- |
-| 1 | BrandMeister | 7 | DMR+ |
-| 2 | TGIF | 8 | ADN Systems |
-| 3 | HamThings | 9 | BC-TRBO NextGen |
-| 4 | System X | 01 | DVSPh Network |
-| 5 | AmComm | 02 | Custom server |
-| 6 | VKDMR | 03 | FreeDMR |
-
-Press * to go back one provider menu level. The main network keys are fixed.
+BrandMeister is the only supported DMR provider. Dial the group directly.
+The network list plays automatically and accepts a digit during playback.
 
 | Key | Network | Destination |
 | --- | --- | --- |
-| 1 | DMR | Visible group |
+| 1 | DMR on BrandMeister | Visible group |
 | 2 | EchoLink | Node or shortcut |
 | 3 | AllStarLink | Node |
 | 4 | YSF | Room number or shortcut |

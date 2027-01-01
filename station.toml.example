@@ -48,7 +48,16 @@ number = ""
 username = ""
 registrar = ""
 port = 5060
-password_file = "/run/secrets/voip_password"
+# Local Linux interface reachable by the PBX. Set the actual address.
+bind = "127.0.0.1"
+local_port = 5062
+# For HAMNET-HOIP gateway mode use bind 127.0.0.1, local_port 15062 and
+# proxy_port = 15061
+rtp_port = 40000
+language = "en"
+trust_caller_id = true
+# Absolute host path. Readable by group 10001. Never put the password here.
+password_file = "/etc/hamnet-relay/voip/password"
 
 # Optional keypad shortcuts to exact visible names. Use quoted keys.
 # [voip.destinations.m17]

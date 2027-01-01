@@ -1,0 +1,50 @@
+services:
+  backend:
+    build:
+      target: phone
+      args:
+        LANGUAGE: ${PHONE_LANG:-en}
+    environment:
+      RELAY_TELEPHONE: "1"
+      RELAY_AUTO_LOGIN: "1"
+      PYTHONPATH: /opt/phone-sdk.zip
+    volumes:
+      - phone:/run/phone
+      - type: bind
+        source: ${HEADLESS_SDK:-/dev/null}
+        target: /opt/phone-sdk.zip
+        read_only: true
+        bind:
+          create_host_path: false
+  sip:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.phone
+      target: sip
+    depends_on:
+      backend:
+        condition: service_healthy
+    network_mode: host
+    restart: unless-stopped
+    tmpfs:
+      - /tmp:mode=1777,size=1m,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/registered"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    init: true
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - phone:/run/phone:ro
+      - ./station.toml:/app/station.toml:ro
+      - type: bind
+        source: ${PHONE_PASSWORD_FILE:-/dev/null}
+        target: /run/secrets/voip_password
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  phone:

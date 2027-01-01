@@ -12,10 +12,10 @@ PROVIDERS = dict(zip("123456789", (
 MORE = {"1": "dvsph network", "2": "custom server", "3": "freedmr"}
 
 
-def demo_routes():
+def demo_routes(*, all_providers=False):
     return ([dict(network=n, ptt=True) for n in KEYS.values() if n != "dmr"] +
             [dict(network="dmr", provider=p, destination="visible_group", ptt=True)
-             for p in (*PROVIDERS.values(), *MORE.values())])
+             for p in ((*PROVIDERS.values(), *MORE.values()) if all_providers else ("brandmeister",))])
 
 
 def aliases(config):

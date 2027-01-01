@@ -5,7 +5,8 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 
 function client(origin, sessionStorage) {
-  const window = {sessionStorage, addEventListener() {}};
+  const window = {sessionStorage, addEventListener() {}, stationAccess(){}, refreshAccess(){},
+    startVoice(s) { s.voice = { activate(){}, close(){}, mute(){} }; }};
   const elements = new Map(), sockets = [], timers = [];
   function element(selector) {
     if (!elements.has(selector)) {
@@ -31,8 +32,8 @@ function client(origin, sessionStorage) {
     createImageBitmap: async () => ({width: 360, height: 720, close() {}}),
     location: new URL(origin), navigator: {}, WebSocket,
     document,
-    window, sessionStorage, performance, clearInterval() {}, setInterval() {}, setTimeout(fn, ms) { timers.push({fn, ms}); }, clearTimeout() {},
-    fetch: async () => ({ json: async () => ({ approval_required: true, guest_socket: true }) }),
+    window, sessionStorage, performance, AbortSignal, clearInterval() {}, setInterval() {}, setTimeout(fn, ms) { timers.push({fn, ms}); }, clearTimeout() {},
+    fetch: async () => ({ok:true, json: async () => ({ approval_required: true, standby:"ready" }) }),
   });
   return { element, sockets, timers, window, document };
 }
@@ -42,11 +43,13 @@ test("HTTP visitors initiate a request and see approval before boot", async () =
   const tick = () => new Promise(resolve => setImmediate(resolve));
   await tick();
   assert.equal(sockets.length, 0);
-  assert.match(element("#badge").textContent, /Online/);
+  assert.match(element("#badge").textContent, /Ready/);
   assert.equal(element("#talk").hidden, true);
+  await tick();
+  element("#licensed").checked = true;
   element("#connect").onclick();
   const ws = sockets[0];
-  assert.equal(ws.url, "ws://44.148.209.191/session");
+  assert.equal(ws.url, "ws://44.148.209.191/session?setup=exclude");
   ws.onmessage({ data: JSON.stringify({ approval: "0012345678" }) });
   await tick();
   assert.equal(element("#code").textContent, "0012345678");
@@ -58,22 +61,32 @@ test("HTTP visitors initiate a request and see approval before boot", async () =
   assert.equal(ws.closed, true);
 });
 
-test("localhost and HTTPS retain automatic connection", () => {
-  assert.equal(client("http://localhost:9443").sockets[0].url, "ws://localhost:9443/session");
-  assert.equal(client("https://relay.example.org").sockets[0].url, "wss://relay.example.org/session");
+test("localhost and HTTPS require a new licence confirmation", async () => {
+  for (const [origin, scheme] of [["http://localhost:9443","ws:"], ["https://relay.example.org","wss:"]]) {
+    const {element,sockets} = client(origin);
+    await new Promise(setImmediate);
+    element("#connect").onclick();
+    assert.equal(sockets.length, 0);
+    element("#licensed").checked = true;
+    element("#connect").onclick();
+    assert.equal(sockets[0].url, scheme+"//"+new URL(origin).host+"/session?setup=exclude");
+    assert.equal(element("#licensed").checked, false);
+  }
 });
 
 test("named station renders frames and maps taps inside the display", async () => {
   const { element, sockets, timers } = client("http://cr7cke-2.wg.hamnet.cloud");
   const tick = () => new Promise(resolve => setImmediate(resolve));
+  await tick();
+  element("#licensed").checked = true;
   element("#connect").onclick();
   const ws = sockets[0];
-  assert.equal(ws.url, "ws://cr7cke-2.wg.hamnet.cloud/session");
+  assert.equal(ws.url, "ws://cr7cke-2.wg.hamnet.cloud/session?setup=exclude");
   const canvas = element("#frames");
   let draws = 0;
   canvas.getContext = () => ({ drawImage() { draws++; } });
   canvas.getBoundingClientRect = () => ({left: 0, top: 0, width: 800, height: 720});
-  ws.onmessage({data: '{"display":"png"}'});
+  ws.onmessage({data: '{"display":"png","voice":"test"}'});
   await tick();
   assert.deepEqual(ws.sent, [{type: "frame"}]);
   ws.onmessage({data: {}});
@@ -127,9 +140,11 @@ test("HAMNET keyboard forwards layout characters before navigation and handles m
   soft.focus = () => focus++;
   const key = (key, options = {}) => canvas.onkeydown({key, preventDefault() {}, ...options});
   key("z");
+  await tick();
+  element("#licensed").checked = true;
   element("#connect").onclick();
   const ws = sockets[0];
-  ws.onmessage({data: '{"display":"png"}'});
+  ws.onmessage({data: '{"display":"png","voice":"test"}'});
   await tick();
   ws.onmessage({data: {}});
   await tick();
@@ -161,37 +176,24 @@ test("HAMNET keyboard forwards layout characters before navigation and handles m
   assert.equal(ws.sent.at(-1).type, "stop");
 });
 
-test("refresh and RF loss reattach without issuing a new session or replaying input", async () => {
+test("page exit releases the lease and never replays input after refresh", async () => {
   const values = new Map(), storage = {
     getItem: k => values.get(k), setItem: (k,v) => values.set(k,v), removeItem: k => values.delete(k),
   };
   const host = "http://44.148.209.191";
   const first = client(host, storage);
+  await new Promise(setImmediate);
+  first.element("#licensed").checked = true;
   first.element("#connect").onclick();
   const ws = first.sockets[0];
-  assert.match(ws.url, /session\?resume=1$/);
-  const display = {data: '{"display":"png","resume":"opaque"}'};
-  ws.onmessage(display);
+  ws.onmessage({data: '{"display":"png","voice":"test"}'});
   await new Promise(setImmediate);
   first.window.onpagehide();
   assert.ok(ws.closed);
-  assert.deepEqual(ws.sent, [{type:"frame"}]);
+  assert.deepEqual(ws.sent, [{type:"frame"}, {type:"stop"}]);
   const next = client(host, storage);
-  next.timers.find(t => t.ms === 0).fn();
-  const resumed = next.sockets[0];
-  assert.equal(resumed.url, "ws://44.148.209.191/resume-session");
-  resumed.onopen();
-  assert.deepEqual(resumed.sent, ["opaque"]);
-  resumed.onmessage(display);
   await new Promise(setImmediate);
-  resumed.onclose();
-  next.timers.find(t => t.ms === 1000).fn();
-  const retry = next.sockets[1];
-  retry.onopen();
-  retry.onmessage(display);
-  await new Promise(setImmediate);
-  next.element("#end").onclick();
-  assert.deepEqual(retry.sent, ["opaque", {type:"frame"}, {type:"stop"}]);
+  assert.equal(next.sockets.length, 0);
   assert.equal(values.size, 0);
 });
 
@@ -199,9 +201,11 @@ test("hidden tab pauses frame requests and keeps its display socket", async () =
   const values = new Map();
   const storage = {getItem: k => values.get(k), setItem: (k,v) => values.set(k,v)};
   const page = client("http://44.148.209.191", storage);
+  await new Promise(setImmediate);
+  page.element("#licensed").checked = true;
   page.element("#connect").onclick();
   const ws = page.sockets[0];
-  ws.onmessage({data: '{"display":"png","resume":"opaque"}'});
+  ws.onmessage({data: '{"display":"png","voice":"test"}'});
   await new Promise(setImmediate);
   page.document.hidden = true;
   await page.document.onvisibilitychange();

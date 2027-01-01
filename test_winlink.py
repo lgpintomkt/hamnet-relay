@@ -20,7 +20,7 @@ class TestWinlink(unittest.TestCase):
         self.path = base / "station.toml"
         example = Path("station.toml.example").read_text().replace('route = "cms"', 'route = "hamnet"')
         example += "\n" + Path("docs/gateways.toml").read_text()
-        self.path.write_text(example.replace("enabled = false", "enabled = true")
+        self.path.write_text(example.replace("[notifications]\nenabled = false", "[notifications]\nenabled = true")
                              .replace('mycall = ""', 'mycall = "CT1XYZ"'))
         self.store = access.Registry(self.path, self.requests)
         self.cfg = alerts.settings(self.path)

@@ -25,11 +25,13 @@ def main():
     call = Call(verify, routes, trusted_number=None if args.external else "237370235232")
 
     def say(event):
+        if event == "destination" and call.network == "dmr":
+            event = "talkgroup"
         text = phrase(event, args.lang)
         if event == "status":
             text = call.network + ", " + " ".join(str(call.group))
         print(text)
-        if event in ("network", "provider", "more"):
+        if event in ("provider", "more"):
             print(phrase(event + "_help", args.lang))
         if render:
             play(render(text))
