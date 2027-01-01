@@ -5,17 +5,18 @@ import shutil
 from voip.ivr import Call
 from voip.routes import demo_routes
 from voip.prompts import phrase
-from voip.speech import add_options, speak
+from voip.speech import add_options, load_voice, play
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--external", action="store_true")
     add_options(parser)
-    parser.add_argument("--speak", action="store_true", help="Use installed espeak-ng")
+    parser.add_argument("--speak", action="store_true", help="Play local Piper speech")
     args = parser.parse_args()
-    if args.speak and not shutil.which("espeak-ng"):
-        parser.error("Install espeak-ng for speech, or omit --speak")
+    if args.speak and not shutil.which("ffplay"):
+        parser.error("Install ffplay for speech, or omit --speak")
+    render = load_voice(parser, args) if args.speak else None
     print("OFFLINE DEMO ONLY. Use ID 237370235232 and test code 123456. Never enter real codes.")
     def verify(identifier, value):
         return b"demo" if (identifier, value) == ("237370235232", "123456") else None
@@ -30,8 +31,8 @@ def main():
         print(text)
         if event in ("network", "provider", "more"):
             print(phrase(event + "_help", args.lang))
-        if args.speak:
-            speak(text, args.lang, args.wpm)
+        if render:
+            play(render(text))
 
     say("welcome")
     say(call.phase)

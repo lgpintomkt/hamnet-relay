@@ -8,8 +8,7 @@ simulator. It does not register with a PBX or route live audio yet. Leave
 
 Run from the checkout with Python 3.11+, aiohttp and cryptography installed.
 The simulator uses no station credentials, network or audio input. Never
-enter a real authenticator code. Add `--speak` to use a local espeak-ng
-installation and `--lang pt` for Portuguese.
+enter a real authenticator code. Add `--speak` to use local Piper speech (see below) and `--lang pt` for Portuguese.
 
 ```bash
 python3 -m voip.demo
@@ -115,20 +114,30 @@ the caller exits. Cancel the runner on SIP loss or timeout.
 
 ## Listen to a simulated call
 
-Both demos use [eSpeak NG](https://github.com/espeak-ng/espeak-ng) at 135
-words per minute by default. Choose British English (`--lang en`) or
-European Portuguese (`--lang pt`). Use `--wpm 120` for a slower voice.
-The recording adds half a second after each prompt. The keypad and PTT timers
-still run at normal speed.
+Both demos use [Piper](https://github.com/OHF-Voice/piper1-gpl) offline.
+The default voices are Alba for British English and Tugão for European
+Portuguese. A length scale of 1.22 slows down the model's natural delivery.
+Increase it to 1.3 for slower speech. The keypad and PTT timers are unchanged.
 
-In a Debian or Ubuntu development checkout with the Python dependencies installed, run
+Use a development virtual environment with the Relay Python dependencies.
+Install FFmpeg including ffplay for interactive playback. From the repository
+root, download the voices once. Each model needs its adjacent JSON file.
 
 ```bash
-sudo apt install espeak-ng ffmpeg
+python3 -m pip install -r voip/requirements.txt
+mkdir -p voices
+python3 -m piper_tts.download_voices --data-dir voices en_GB-alba-medium
+for suffix in onnx onnx.json; do
+  curl -fL "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_PT/tug%C3%A3o/medium/pt_PT-tug%C3%A3o-medium.$suffix" -o "voices/pt_PT-tugão-medium.$suffix"
+done
 python3 -m voip.audio_demo hamnet-ivr-demo.wav
 python3 -m voip.audio_demo --lang pt hamnet-ivr-pt.wav
-python3 -m voip.demo --speak --wpm 120
+python3 -m voip.demo --speak --length-scale 1.3
 ```
+
+Use `--model path/to/voice.onnx` for another local voice. Match the prompt
+language with `--lang en` or `--lang pt`. The text-only demo needs no voice
+dependencies. Models and recordings stay out of version control.
 
 The recording command renders the chosen catalog offline, runs both native and external
 dummy callers, then saves the native caller's mix as mono 8 kHz PCM after a
@@ -136,4 +145,4 @@ G.711 mu-law round trip. The recording includes synthetic test digits and a swit
 The test decodes aligned bursts, so it does not exercise RTP event timing,
 live tone detection or packet loss. It simulates station acknowledgements,
 including the PTT cue. No microphone, SIP account, Android guest or radio is used.
-FFmpeg converts the recorded audio to telephone format. Interactive playback only needs eSpeak NG.
+FFmpeg converts the recorded audio to telephone format.

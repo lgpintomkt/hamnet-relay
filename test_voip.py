@@ -28,15 +28,39 @@ def dial(call, digits):
 
 
 class Speech(unittest.TestCase):
-    @patch("voip.speech.subprocess.run")
-    def test_voice_and_speed(self, run):
+    def test_piper_options(self):
+        import argparse
         from voip import speech
-        for lang, voice, wav in (("pt", "pt-pt", True), ("en", "en-gb", False)):
-            speech.speak("Opções", lang, speech.DEFAULT_WPM, wav=wav)
-            args = run.call_args.args[0]
-            self.assertEqual(args[:5], ["espeak-ng", "-v", voice, "-s", "135"])
-            self.assertEqual("--stdout" in args, wav)
-            self.assertEqual(run.call_args.kwargs["input"], "Opções".encode())
+        parser = argparse.ArgumentParser()
+        speech.add_options(parser)
+        self.assertEqual(parser.parse_args([]).length_scale, 1.22)
+        args = parser.parse_args(["--lang", "pt", "--length-scale", "1.3"])
+        self.assertEqual(speech.VOICES[args.lang], "pt_PT-tugão-medium")
+        self.assertEqual(args.length_scale, 1.3)
+        with self.assertRaises(argparse.ArgumentTypeError):
+            speech.length("nan")
+
+    def test_piper_reuses_model(self):
+        import argparse
+        import tempfile
+        from voip import speech
+        runtime, piper = Mock(), Mock()
+        def synthesize(text, stream, syn_config):
+            stream.setparams((1, 2, 22050, 0, "NONE", ""))
+            stream.writeframes(bytes(100))
+        piper.PiperVoice.return_value.synthesize_wav.side_effect = synthesize
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+                "sys.modules", {"onnxruntime": runtime, "piper_tts": piper}):
+            model = Path(folder) / "sample.onnx"
+            model.touch()
+            Path(str(model) + ".json").write_text("{}")
+            parser = argparse.ArgumentParser()
+            speech.add_options(parser)
+            render = speech.load_voice(parser, parser.parse_args(["--model", str(model)]))
+            for text in ("Opções", "Listening"):
+                self.assertTrue(render(text).startswith(b"RIFF"))
+            runtime.InferenceSession.assert_called_once()
+            self.assertEqual(piper.SynthesisConfig.call_args.kwargs["length_scale"], 1.22)
 
 
 class Menu(unittest.TestCase):

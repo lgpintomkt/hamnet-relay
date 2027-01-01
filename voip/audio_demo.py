@@ -8,7 +8,7 @@ import sys
 import wave
 
 from voip.ivr import Call
-from voip.speech import add_options, speak
+from voip.speech import add_options, load_voice
 from voip.routes import demo_routes
 from voip.prompts import LINES, phrase
 
@@ -23,8 +23,8 @@ def ffmpeg(*args, data=None):
     return subprocess.run(cmd, input=data, stdout=subprocess.PIPE, check=True).stdout
 
 
-def speech(event, lang, wpm):
-    wav = speak(phrase(event, lang), lang, wpm, wav=True)
+def speech(event, lang, render):
+    wav = render(phrase(event, lang))
     pcm = ffmpeg("-f", "wav", "-i", "-", data=wav)
     if len(pcm) < 1600 or not any(pcm):
         raise RuntimeError("Missing speech for " + event)
@@ -137,11 +137,11 @@ def main():
     parser.add_argument("output")
     add_options(parser)
     args = parser.parse_args()
-    for binary in ("espeak-ng", "ffmpeg"):
-        if not shutil.which(binary):
-            parser.error(f"Install {binary} to render the simulated call")
-    catalog = {name: speech(name, args.lang, args.wpm) for name in LINES}
-    print(len(catalog), args.lang, "prompts rendered at", args.wpm, "WPM")
+    if not shutil.which("ffmpeg"):
+        parser.error("Install FFmpeg to render the simulated call")
+    render = load_voice(parser, args)
+    catalog = {name: speech(name, args.lang, render) for name in LINES}
+    print(len(catalog), args.lang, "Piper prompts rendered at length scale", args.length_scale)
     simulate(catalog, external=True)
     recording = simulate(catalog)
     with wave.open(args.output, "wb") as out:
