@@ -3,7 +3,8 @@ import argparse
 import shutil
 import subprocess
 
-from voip.ivr import Call, KEYS
+from voip.ivr import Call
+from voip.routes import demo_routes
 from voip.prompts import phrase
 
 
@@ -19,8 +20,7 @@ def main():
     def verify(identifier, value):
         return b"demo" if (identifier, value) == ("237370235232", "123456") else None
 
-    routes = [dict(network="dmr", provider="brandmeister", destination="visible_group", ptt=True)]
-    routes.extend(dict(network=n, ptt=True) for n in KEYS.values() if n != "dmr")
+    routes = demo_routes()
     call = Call(verify, routes, trusted_number=None if args.external else "237370235232")
 
     def say(event):
@@ -28,6 +28,8 @@ def main():
         if event == "status":
             text = call.network + ", " + " ".join(str(call.group))
         print(text)
+        if event in ("network", "provider", "more"):
+            print(phrase(event + "_help", args.lang))
         if args.speak:
             subprocess.run(["espeak-ng", "-v", "pt-pt" if args.lang == "pt" else "en", text], check=True)
 

@@ -6,6 +6,18 @@ KEYS = dict(zip("1234567890*", (
     "iax direct", "beacon", "irlp"), strict=True))
 
 
+PROVIDERS = dict(zip("123456789", (
+    "brandmeister", "tgif", "hamthings", "system x", "amcomm", "vkdmr",
+    "dmr+", "adn systems", "bc-trbo nextgen"), strict=True))
+MORE = {"1": "dvsph network", "2": "custom server", "3": "freedmr"}
+
+
+def demo_routes():
+    return ([dict(network=n, ptt=True) for n in KEYS.values() if n != "dmr"] +
+            [dict(network="dmr", provider=p, destination="visible_group", ptt=True)
+             for p in (*PROVIDERS.values(), *MORE.values())])
+
+
 def aliases(config):
     if not isinstance(config, dict):
         raise ValueError("Invalid VoIP destinations")

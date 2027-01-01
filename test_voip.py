@@ -165,6 +165,33 @@ class Phone(AioHTTPTestCase):
 
 
 class NetworkCalls(unittest.IsolatedAsyncioTestCase):
+    async def test_static_menu(self):
+        from voip.routes import demo_routes, KEYS, PROVIDERS, MORE
+        for key, name in KEYS.items():
+            call = Call(self.verify_demo, demo_routes(), trusted_number=ID)
+            self.assertEqual(dial(call, "1234561#"), "network_help")
+            self.assertEqual(call.digit(key), "provider" if name == "dmr" else "destination")
+            self.assertEqual(call.network, name)
+        for prefix, choices in (("", PROVIDERS), ("0", MORE)):
+            for key, provider in choices.items():
+                call = Call(self.verify_demo, demo_routes(), trusted_number=ID)
+                self.assertEqual(dial(call, "12345611"+prefix+"#"),
+                                 "more_help" if prefix else "provider_help")
+                self.assertEqual(dial(call, key+"9#"), "connecting")
+                self.assertEqual(call.provider, provider)
+                if provider != "brandmeister":
+                    serve = AsyncMock()
+                    self.assertEqual(await gateway.connect(call, None, asyncio.Lock(), serve, None), "unsupported")
+                    serve.assert_not_called()
+        call = Call(self.verify_demo, ROUTES, trusted_number=ID)
+        self.assertEqual(dial(call, "1234561103"), "unsupported")
+        self.assertIsNone(call.provider)
+        self.assertEqual(dial(call, "**"), "network")
+
+    @staticmethod
+    def verify_demo(*args):
+        return b"demo"
+
     async def test_dispatch(self):
         from voip.routes import KEYS, aliases
         names = aliases({"m17": {"42": "M17-TEST A"}, "iax direct": {"42": "Home"}})

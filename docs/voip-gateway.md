@@ -57,7 +57,26 @@ example are reserved for the upcoming adapter.
 
 After consent, choose a network. The matching Headless branch must advertise
 its route with PTT enabled. Set HEADLESS_NETWORKS=1 on the staging backend.
-Only DMR has a provider step. Use 1 for BrandMeister. End the destination with #.
+The keypad is fixed across accounts. Press # to hear the current menu or
+dial directly. The browser shows the keys under Telephone access. End the
+destination with #. The gateway checks station capabilities, without trying
+to infer a user's saved networks from the first registration prompt.
+Headless can defer an optional registration once on selection. A persistent
+setup request or required login needs attention in the web app.
+
+Only DMR has a provider step. The simulator accepts all of these keys.
+Live DMR dispatch currently supports only 1 for BrandMeister.
+
+| Key | DMR provider | Key | DMR provider |
+| --- | --- | --- | --- |
+| 1 | BrandMeister | 7 | DMR+ |
+| 2 | TGIF | 8 | ADN Systems |
+| 3 | HamThings | 9 | BC-TRBO NextGen |
+| 4 | System X | 01 | DVSPh Network |
+| 5 | AmComm | 02 | Custom server |
+| 6 | VKDMR | 03 | FreeDMR |
+
+Press * to go back one provider menu level. The main network keys are fixed.
 
 | Key | Network | Destination |
 | --- | --- | --- |
@@ -100,7 +119,7 @@ With FFmpeg including the flite filter and the existing Python dependencies,
 run `python3 -m voip.audio_demo hamnet-ivr-demo.wav` in a development checkout.
 This renders the English catalog with Flite, runs both native and external
 dummy callers, then saves the native caller's mix as mono 8 kHz PCM after a
-G.711 mu-law round trip. The recording includes synthetic test digits.
+G.711 mu-law round trip. The recording includes synthetic test digits and a switch from DMR to EchoLink.
 The test decodes aligned bursts, so it does not exercise RTP event timing,
 live tone detection or packet loss. It simulates station acknowledgements,
 including the PTT cue. No microphone, SIP account, Android guest or radio is used.

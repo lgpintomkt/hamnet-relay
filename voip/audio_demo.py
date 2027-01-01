@@ -7,6 +7,7 @@ import sys
 import wave
 
 from voip.ivr import Call
+from voip.routes import demo_routes
 from voip.prompts import LINES, phrase
 
 RATE = 8000
@@ -69,7 +70,7 @@ def simulate(catalog, external=False):
     checks = []
     bursts = [tone(ROWS[i // 3], COLS[i % 3]) for i in range(len(KEYS))]
     keypad = telephone(b"".join(bursts))
-    routes = [dict(network="dmr", provider="brandmeister", destination="visible_group", ptt=True)]
+    routes = demo_routes()
     call = Call(lambda i, c: b"demo" if (i, c) == ("237370235232", "123456") else None,
                 routes, trusted_number=None if external else "237370235232",
                 clock=lambda: len(output) / (2 * RATE))
@@ -115,6 +116,11 @@ def simulate(catalog, external=False):
     if call.released() != "receiving":
         raise RuntimeError("Release failed")
     say("released")
+    dial("*3", "disconnecting")
+    say(call.disconnected())
+    dial("2", "destination")
+    dial("1234#", "connecting")
+    say(call.connected("1234"))
     dial("*3", "disconnecting")
     say(call.disconnected())
     say(call.close())

@@ -24,6 +24,13 @@ async def connect(call, registry, busy, serve, media, *, menu=None):
     """
     if call.phase != "connecting" or not call.revision or type(call.private) is not bool:
         raise Problem("Telephone session unavailable")
+    # The current SDK only accepts a group number for DMR.
+    def supported():
+        return call.network != "dmr" or call.provider == "brandmeister"
+
+    if not supported():
+        call.close()
+        return "unsupported"
     if busy.locked():
         call.close()
         return "STATION_BUSY"
@@ -47,6 +54,9 @@ async def connect(call, registry, busy, serve, media, *, menu=None):
             return None
         await menu(call)
         if call.phase != "connecting" or call.tick() or not call.revision:
+            return None
+        if not supported():
+            call.close()
             return None
         # Recheck that the linked enrollment remains valid without logging in again.
         await credentials()

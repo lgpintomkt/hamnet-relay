@@ -3,7 +3,7 @@ from time import monotonic
 
 from headless import Problem
 from voip.identity import decode
-from voip.routes import KEYS
+from voip.routes import KEYS, PROVIDERS, MORE
 
 
 class Call:
@@ -12,6 +12,7 @@ class Call:
         self.clock = clock
         self.routes = routes
         self.network = None
+        self.provider = None
         self.destinations = destinations or {}
         self.identifier = None
         if trusted_number is not None:
@@ -142,21 +143,31 @@ class Call:
             return self._enter("network")
         if self.phase == "network":
             if key == "#":
-                return "network"
+                self._enter("network")
+                return "network_help"
             name = KEYS.get(key)
-            if name and any(
-                r.get("network") == name and r.get("ptt") is True
-                and (name != "dmr" or (r.get("provider") == "brandmeister"
-                                       and r.get("destination") == "visible_group"))
-                for r in self.routes
-            ):
+            if name and any(r.get("network") == name and r.get("ptt") is True
+                            for r in self.routes):
                 self.network = name
+                self.provider = None
                 return self._enter("provider" if name == "dmr" else "destination")
             return "unsupported"
-        if self.phase == "provider":
+        if self.phase in ("provider", "more"):
+            first = self.phase == "provider"
             if key == "*":
-                return self._enter("network")
-            return self._enter("destination") if key == "1" else "provider"
+                return self._enter("network" if first else "provider")
+            if key == "#":
+                self._enter(self.phase)
+                return self.phase + "_help"
+            if first and key == "0":
+                return self._enter("more")
+            choice = (PROVIDERS if first else MORE).get(key)
+            if choice and any(r.get("network") == "dmr" and r.get("provider") == choice
+                              and r.get("ptt") is True and r.get("destination") == "visible_group"
+                              for r in self.routes):
+                self.provider = choice
+                return self._enter("destination")
+            return "unsupported"
         if self.phase in ("transmitting", "pressing", "preparing_ptt"):
             return self._enter("releasing", 3) if key == "#" else None
         if self.phase != "receiving":
